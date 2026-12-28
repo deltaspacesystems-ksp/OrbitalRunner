@@ -35,7 +35,7 @@ def verify(tag):
         return
     zig=Path('.tools')/'ziglang'/('zig.exe' if os.name=='nt' else 'zig')
     subprocess.run([str(zig),'cc','-target','aarch64-ios','-O1','-g0','-ffp-contract=off',
-        '-ffreestanding','-fno-stack-protector','-fno-vectorize','-fno-slp-vectorize',
+        '-ffreestanding','-fno-stack-protector','-fno-vectorize','-fno-slp-vectorize','-fno-jump-tables',
         '-c',str(out/'blocks.c'),'-o',str(out/'blocks.o')],check=True)
     passed=set()
     uncertain=set()

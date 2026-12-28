@@ -115,6 +115,8 @@ int memory_test(void){
 }
 """)
 
+    from module_aot import fixture
+    print(fixture())
     import services
     services.emit()
     import graphics
@@ -144,6 +146,7 @@ int register_test(void){
 
     print(r'''
 int graph_test(void){
+    if(!module_test())return 0;
     B m[128]={0};
     Guest g={.base=0x1000,.size=sizeof m,.mem=m,.budget=500};
     g.r[4]=0x1070;

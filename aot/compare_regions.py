@@ -1,7 +1,7 @@
 """Compare translated EXE blocks with x86 in isolated host emulators."""
 import json, struct, random, sys
 from pathlib import Path
-from iced_x86 import Decoder, RflagsBits, EncodingKind, Register as R
+from iced_x86 import Decoder, RflagsBits, EncodingKind, Register as R, Mnemonic as M
 from lanes import PERMUTE, PSHUF, SHUF
 import lief, unicorn as u
 from unicorn import x86_const as X, arm64_const as A
@@ -29,7 +29,10 @@ for rel in section.relocations:
     struct.pack_into('<I',text,at,insn|(((to-at)//4)&0x3ffffff))
 symbols={s.name:s.value for s in obj.symbols}
 blocks=json.loads((out/(stem+'.json' if linked else 'regions.txt')).read_text())
-bodies=(out/(stem+'.c')).read_text().split('int '+prefix)[1:]
+source=(out/(stem+'.c')).read_text()
+bodies=source.split('int '+prefix)[1:]
+if 'static int run_module(' in source:
+    bodies=[source[source.index('static __attribute__((noinline)) int unit'):]]*len(bodies)
 assert len(bodies)==len(blocks)
 arm,mem,state,stop=0x100000,0x500000,0x700000,0x780000
 a=u.Uc(u.UC_ARCH_ARM64,u.UC_MODE_ARM)
@@ -73,8 +76,7 @@ def visit(cpu,addr,n,_):
             finished=True
             cpu.emu_stop()
         else:depth-=1
-    elif indirect and addr==entry and call:depth+=1
-    elif n==5 and cpu.mem_read(addr,1)==b'\xe8':
+    elif Decoder(64,bytes(cpu.mem_read(addr,n))).decode().mnemonic==M.CALL:
         depth+=1
 x.hook_add(u.UC_HOOK_CODE,visit)
 ok=skipped=imports=0

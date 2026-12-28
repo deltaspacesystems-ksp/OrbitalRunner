@@ -26,9 +26,15 @@ def reg(r):
 def address(i):
     if i.is_ip_rel_memory_operand and not i.has_segment_prefix:
         return f'({i.ip_rel_memory_address}ULL)'
-    require(not i.has_segment_prefix and RE.size(i.memory_base)==8)
-    a = reg(i.memory_base)
+    require(not i.has_segment_prefix)
+    if i.memory_base==R.NONE:
+        require(i.memory_displ_size==8)
+        a='0ULL'
+    else:
+        require(RE.size(i.memory_base)==8)
+        a = reg(i.memory_base)
     if i.memory_index != R.NONE:
+        require(RE.size(i.memory_index)==8)
         a += f'+{reg(i.memory_index)}*{i.memory_index_scale}ULL'
     return f'({a}+{i.memory_displacement}ULL)'
 

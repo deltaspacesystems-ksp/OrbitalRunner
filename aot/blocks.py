@@ -126,8 +126,16 @@ def scalar(i):
         return ['if(!valid(g,r[4],8))return 0;',f'{d}=read_le(g,r[4],8);r[4]+=8;']
     return integer(i,CMOV,SETCC)
 
+def destination(i):
+    if i.op0_kind==K.REGISTER:
+        require(RE.size(i.op0_register)==8)
+        return [f'U dst={reg(i.op0_register)};']
+    require(i.op0_kind==K.MEMORY and MemorySizeExt.size(i.memory_size)==8)
+    return [f'const B *slot=readable(g,{address(i)},8);if(!slot)return 0;',
+            'U dst;__builtin_memcpy(&dst,slot,8);']
+
 def compile_body(raw,name,base=0x1000,imports=None,*,regions=None,targets=None,runtime=False,graphics=False,
-                 entry=None,max_steps=512,trace=None):
+                 entry=None,max_steps=512,trace=None,module=None):
     """Compile a closed region. Any unrecognised reachable edge rejects the region."""
     # Branch tables are per instruction address, never host function pointers.
     parts=dict(regions or {})
@@ -159,7 +167,21 @@ def compile_body(raw,name,base=0x1000,imports=None,*,regions=None,targets=None,r
         lines=[]
         if m==M.RET:
             require(i.len==1)
-            lines=['goto leave;']
+            lines=['goto leave;'] if module is None else ['return 1;']
+        elif module is not None and m in (M.CALL,M.JMP) and (
+                i.op0_kind!=K.NEAR_BRANCH64 or m==M.CALL or i.near_branch_target in module.roots):
+            if i.is_ip_rel_memory_operand and i.ip_rel_memory_address in module.iat:
+                raise Unsupported('unlinked import')
+            if i.op0_kind==K.NEAR_BRANCH64:
+                module.direct.add(i.near_branch_target)
+                lines=[f'U dst={i.near_branch_target}ULL;']
+            else:
+                lines=destination(i)
+                module.indirect.add(pc)
+            if m==M.CALL:
+                returns.add(nxt)
+                lines.append(f'f->resume={nxt}ULL;')
+            lines.append(f'f->next=dst;return {2 if m==M.CALL else 3};')
         elif m in (M.JMP,M.CALL) and i.is_ip_rel_memory_operand and i.ip_rel_memory_address in (imports or {}):
             dll,fn=imports[i.ip_rel_memory_address]
             allowed=IMPORTS.get(dll.lower(),())
@@ -179,13 +201,7 @@ def compile_body(raw,name,base=0x1000,imports=None,*,regions=None,targets=None,r
                 choices=sorted(set((targets or {}).get(pc,())))
                 if not choices: raise Unsupported("indirect call" if m==M.CALL else "indirect jump")
                 require(all(v in parts for v in choices))
-                if i.op0_kind==K.REGISTER:
-                    lines.append(f'U dst={reg(i.op0_register)};')
-                else:
-                    require(i.op0_kind==K.MEMORY and MemorySizeExt.size(i.memory_size)==8)
-                    addr=f'{i.ip_rel_memory_address}ULL' if i.is_ip_rel_memory_operand else address(i)
-                    lines.extend([f'U p={addr};if(!valid(g,p,8))return 0;',
-                                  'U dst=read_le(g,p,8);'])
+                lines.extend(destination(i))
                 lines.append('if('+'&&'.join(f'dst!={v}ULL' for v in choices)+')return 0;')
             todo.extend(choices)
             if m==M.CALL:
@@ -211,6 +227,8 @@ def compile_body(raw,name,base=0x1000,imports=None,*,regions=None,targets=None,r
         if i.rflags_modified & RflagsBits.OF:
             lines.insert(0,'no_of=1;' if i.rflags_undefined & RflagsBits.OF else 'no_of=0;')
         blocks[pc]=lines
+    if module is not None:
+        return module.emit(name,entry,blocks,returns)
     body=[f'__attribute__((noinline)) int {name}(Guest *g){{',
           'U *r=g->r,depth=0,ret;W no_of=0;']
     for pc,lines in blocks.items():
