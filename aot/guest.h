@@ -1,0 +1,58 @@
+/* Private guest address space, one context per guest thread. */
+typedef unsigned char B;
+typedef unsigned int W;
+typedef unsigned long long U;
+typedef W V __attribute__((vector_size(16)));
+typedef float F __attribute__((vector_size(16)));
+typedef struct {
+    U r[16];
+    V v[16][2];
+    U base, size, budget;
+    W z,s,c,o,error;
+    B *mem;
+} Guest;
+
+static int valid(Guest *g,U p,U n) {
+    return p>=g->base && p-g->base<=g->size && n<=g->size-(p-g->base);
+}
+static U read_le(Guest *g,U p,W n) {
+    U x=0;
+    for(W i=0;i<n;i++) x|=(U)g->mem[p-g->base+i]<<(8*i);
+    return x;
+}
+static void write_le(Guest *g,U p,U x,W n) {
+    for(W i=0;i<n;i++) g->mem[p-g->base+i]=(B)(x>>(8*i));
+}
+static int win_SetLastError(Guest *g){g->error=(W)g->r[1];return 1;}
+static int win_GetLastError(Guest *g){g->r[0]=g->error;return 1;}
+static int win_memmove(Guest *g){
+    U d=g->r[1],s=g->r[2],n=g->r[8];
+    if(!valid(g,d,n)||!valid(g,s,n)) return 0;
+    B *m=g->mem;
+    if(d>s){ for(U i=n;i;i--) m[d-g->base+i-1]=m[s-g->base+i-1]; }
+    else { for(U i=0;i<n;i++) m[d-g->base+i]=m[s-g->base+i]; }
+    g->r[0]=d;return 1;
+}
+static int win_memcpy(Guest *g){return win_memmove(g);}
+static int win_memset(Guest *g){
+    U d=g->r[1],n=g->r[8];
+    if(!valid(g,d,n)) return 0;
+    for(U i=0;i<n;i++) g->mem[d-g->base+i]=(B)g->r[2];
+    g->r[0]=d;return 1;
+}
+static int win_memcmp(Guest *g){
+    U a=g->r[1],b=g->r[2],n=g->r[8];
+    if(!valid(g,a,n)||!valid(g,b,n)) return 0;
+    for(U i=0;i<n;i++){
+        int diff=g->mem[a-g->base+i]-g->mem[b-g->base+i];
+        if(diff){g->r[0]=(W)diff;return 1;}
+    }
+    g->r[0]=0;return 1;
+}
+static int win_strlen(Guest *g){
+    U a=g->r[1];
+    if(!valid(g,a,1)) return 0;
+    for(U i=0;i<g->size-(a-g->base);i++)
+        if(!g->mem[a-g->base+i]) {g->r[0]=i;return 1;}
+    return 0;
+}

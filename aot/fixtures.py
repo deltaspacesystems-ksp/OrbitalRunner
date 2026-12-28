@@ -1,0 +1,96 @@
+"""Original, non-game test vectors used on the host and in the IPA."""
+import struct
+from blocks import HEADER, compile_body, Unsupported
+from lift import translate, HEADER as LEAF
+
+cases = {
+    'sum_double':'31c0 85c9 7407 01c8 83e901 75f9 e801000000 c3 01c0 c3',
+    'signed_less':'31c0 39d1 7c01 c3 b801000000 c3',
+    'unsigned_less':'31c0 39d1 7201 c3 b801000000 c3',
+    'limited':'ebfe',
+    'vec_sse':'0f58c1 0f59c2 c3',
+    'vec_avx':'c5f458c2 c3',
+    'vec_short':'c5f058c2 c3',
+    'vec_int':'c5f5fec2 c3',
+    'memory':'53 4889cb 48895301 488b4301 5b c3'
+}
+def emit():
+    print(LEAF+translate(bytes.fromhex('89c801d083f055c3'),'fixture'))
+    print(HEADER)
+    for name,raw in cases.items():
+        print(compile_body(bytes.fromhex(raw),name))
+    from blocks import IMPORTS
+    for dll,functions in IMPORTS.items():
+        for fn in functions:
+            code=b'\xff\x15'+struct.pack('<i',0x2000-0x1006)+b'\xc3'
+            print(compile_body(code,'api_'+fn,imports={0x2000:(dll,fn)}))
+    for raw in ('ebff','ffe0','e801000000c3','ff1500000000c3','0f05c3','7401c3'):
+        try: compile_body(bytes.fromhex(raw),'bad')
+        except Unsupported: continue
+        raise AssertionError(raw)
+
+if __name__=='__main__':
+    emit()
+    print(r"""
+int orbital_test(void){
+    U r[16]={0};r[1]=0xffffffffULL;r[2]=43;
+    return fixture(r,0,0,0)&&r[0]==(42^0x55);
+}
+int flow_test(void){
+    B m[128]={0};
+    Guest g={.base=4096,.size=128,.mem=m,.budget=50000};
+    g.r[4]=4224;
+    for(W i=0;i<100;i++){
+        g.r[1]=i;
+        if(!sum_double(&g)||g.r[0]!=i*(i+1)||g.r[4]!=4224)return 0;
+    }
+    W edges[]={0,1,0x7fffffff,0x80000000,0xffffffff};
+    for(W i=0;i<5;i++)for(W j=0;j<5;j++){
+        g.r[1]=edges[i];g.r[2]=edges[j];
+        if(!signed_less(&g)||g.r[0]!=((int)edges[i]<(int)edges[j]))return 0;
+        if(!unsigned_less(&g)||g.r[0]!=(edges[i]<edges[j]))return 0;
+    }
+    g.budget=10;
+    return !limited(&g)&&!g.budget;
+}
+int vector_test(void){
+    Guest g={.budget=100};
+    g.v[0][0]=(V)(F){1,2,3,4};g.v[0][1]=(V){11,12,13,14};
+    g.v[1][0]=(V)(F){2,3,4,5};g.v[1][1]=(V)(F){7,8,9,10};
+    g.v[2][0]=(V)(F){4,5,6,7};g.v[2][1]=(V)(F){3,4,5,6};
+    if(!vec_sse(&g))return 0;
+    for(W i=0;i<4;i++)if(((F)g.v[0][0])[i]!=(3+2*i)*(4+i)||g.v[0][1][i]!=11+i)return 0;
+    if(!vec_avx(&g))return 0;
+    for(W i=0;i<4;i++)if(((F)g.v[0][0])[i]!=6+2*i||((F)g.v[0][1])[i]!=10+2*i)return 0;
+    if(!vec_short(&g))return 0;
+    for(W i=0;i<4;i++)if(g.v[0][1][i]!=0)return 0;
+    g.v[1][0]=(V){0xffffffff,0,1,2};g.v[2][0]=(V){1,2,3,4};
+    g.v[1][1]=(V){0,1,2,3};g.v[2][1]=(V){1,2,3,4};
+    if(!vec_int(&g))return 0;
+    for(W i=0;i<4;i++)if(g.v[0][0][i]!=2*i||g.v[0][1][i]!=2*i+1)return 0;
+    return 1;
+}
+int memory_test(void){
+    B m[128]={0};
+    Guest g={.base=4096,.size=128,.mem=m,.budget=1000};
+    g.r[1]=4096;g.r[2]=0x123456789abcedffULL;g.r[3]=37;g.r[4]=4224;
+    if(!memory(&g)||g.r[0]!=g.r[2]||g.r[3]!=37||g.r[4]!=4224||m[1]!=255)return 0;
+    g.r[1]=4220;
+    if(memory(&g))return 0;
+    g.r[4]=4224;g.r[1]=4096;g.r[2]=65;g.r[8]=8;
+    if(!api_memset(&g)||m[7]!=65)return 0;
+    m[8]=0;
+    if(!api_strlen(&g)||g.r[0]!=8)return 0;
+    g.r[1]=4112;g.r[2]=4096;
+    if(!api_memcpy(&g)||!api_memcmp(&g)||g.r[0])return 0;
+    m[0]=66;g.r[1]=4097;
+    if(!api_memmove(&g)||m[1]!=66||m[2]!=65)return 0;
+    g.r[1]=4095;
+    if(api_memcpy(&g))return 0;
+    g.r[1]=4223;g.r[8]=~0ULL;
+    if(api_memset(&g))return 0;
+    g.r[1]=123;
+    return api_SetLastError(&g)&&api_GetLastError(&g)&&g.r[0]==123;
+}
+""")
+

@@ -25,9 +25,12 @@ struct Dashboard: View {
                 }
                 Section("AOT • x86-64 → ARM64") {
                     Text(orbital_test() == 1 ? "Test arytmetyki • OK" : "Test arytmetyki • błąd")
-                    Text("Własny przykład skompilowany przed instalacją. Bez JIT i interpretera.").font(.footnote)
+                    Text(flow_test() == 1 ? "Skoki, pętle i wywołania • OK" : "Przepływ sterowania • błąd")
+                    Text(vector_test() == 1 ? "SSE i AVX → NEON • OK" : "SIMD • błąd")
+                    Text(memory_test() == 1 ? "Pamięć i 7 funkcji Windows • OK" : "Pamięć lub importy • błąd")
+                    Text("Testy na własnych przykładach. Bez JIT i interpretera.").font(.footnote)
                 }
-                Section("Wersja 0.2") {
+                Section("Wersja 0.3") {
                     Text("Test sprzętu i plików. Ta kompilacja nie uruchamia jeszcze aplikacji Windows.")
                 }
             }
