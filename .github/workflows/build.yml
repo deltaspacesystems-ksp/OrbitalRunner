@@ -23,7 +23,7 @@ jobs:
           path: fixture.c
   build:
     needs: translate
-    runs-on: macos-26
+    runs-on: macos-15-intel
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6
@@ -41,7 +41,7 @@ jobs:
           retention-days: 14
   simulator:
     needs: translate
-    runs-on: macos-26
+    runs-on: macos-15-intel
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v6

@@ -4,6 +4,8 @@ from blocks import HEADER, compile_body, Unsupported
 from lift import translate, HEADER as LEAF
 
 cases = {
+    'mix':'0f14c1 0fc6c01b c3',
+    'scalar_float':'f30f59c1 f30f58c2 f30f5cc1 c3',
     'lanes':'f30f1001 f20f1102 c3',
     'rotate':'48d1c0 48c1f802 4899 c3',
     'undefined_of':'48c1e002 7001 c3 c3',
@@ -151,6 +153,12 @@ int graph_test(void){
     g.r[1]=0x1000;g.r[2]=0x1010;m[0]=37;m[20]=55;
     g.v[0][0]=(V){9,9,9,9};g.v[0][1]=(V){12,1,1,1};
     if(!lanes(&g)||m[16]!=37||m[20]||g.v[0][0][2]||g.v[0][1][0]!=12)return 0;
+    g.v[0][0]=(V){1,2,3,4};g.v[1][0]=(V){5,6,7,8};
+    if(!mix(&g)||g.v[0][1][0]!=12)return 0;
+    W want[]={6,2,5,1};
+    for(W i=0;i<4;i++)if(g.v[0][0][i]!=want[i])return 0;
+    g.v[0][0]=(V)(F){2,3,4,5};g.v[1][0]=(V)(F){7,0,0,0};g.v[2][0]=(V)(F){6,0,0,0};
+    if(!scalar_float(&g)||((F)g.v[0][0])[0]!=13||((F)g.v[0][0])[1]!=3)return 0;
     return !undefined_of(&g);
 }
 ''')

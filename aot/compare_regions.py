@@ -51,8 +51,12 @@ if profile:
 else:
     x.mem_map(image,0x8000000)
 regs=[getattr(X,'UC_X86_REG_R'+s) for s in 'AX CX DX BX SP BP SI DI 8 9 10 11 12 13 14 15'.split()]
+pattern=sys.argv[sys.argv.index('--pattern')+1] if '--pattern' in sys.argv else 'random'
+if pattern not in ('random','pointers','aligned','zero'):raise ValueError(pattern)
 rng=random.Random(137)
 ref=rng.randbytes(size)
+if pattern=='pointers':ref=struct.pack('<Q',mem+size//2)*(size//8)
+if pattern=='zero':ref=bytes(size)
 vec=bytes(512)
 def visit(cpu,addr,n,_):
     global depth,finished,undefined_of
@@ -70,6 +74,13 @@ def visit(cpu,addr,n,_):
         depth+=1
 x.hook_add(u.UC_HOOK_CODE,visit)
 ok=skipped=imports=0
+passes=[]
+native=None
+native_count=0
+if '--native-sse' in sys.argv:
+    if out!=Path('.local/isa') or not profile:raise ValueError('Only for original fixtures')
+    from native_sse import build
+    native=build()
 for (rva,raw),body in zip(blocks.items(),bodies):
     if 'win_' in body:
         imports+=1
@@ -82,6 +93,8 @@ for (rva,raw),body in zip(blocks.items(),bodies):
         entry=image+int(rva)
         if not profile:x.mem_write(entry,bytes.fromhex(raw))
     inputs=[mem+0x2000+rng.randrange(-128,128) for _ in regs]
+    if pattern!='random':
+        inputs=[mem+0x2000+16*j for j in range(len(regs))]
     inputs[4]=mem+0x2000
     if indirect:
         target=0x147f00000
@@ -121,6 +134,18 @@ for (rva,raw),body in zip(blocks.items(),bodies):
     assert got[:compare]==want[:compare],('flags',rva,got,want)
     if 'g->v[' in body:
         for j in range(16):
-            assert x.reg_read(X.UC_X86_REG_YMM0+j)==int.from_bytes(a.mem_read(state+128+j*32,32),'little'),('vector',rva)
+            expected=x.reg_read(X.UC_X86_REG_YMM0+j).to_bytes(32,'little')
+            if native and j==0:
+                offset=inputs[1]-mem
+                verified=native(int(rva),raw_image,vec,ref[offset:offset+16])
+                if verified is not None:
+                    assert verified[:16]==expected[:16] and verified[16:]==vec[16:32]
+                    expected=verified
+                    native_count+=1
+            assert expected==a.mem_read(state+128+j*32,32),('vector',rva)
     ok+=1
-print('match',ok,'rejected at runtime',skipped,'imports excluded',imports)
+    passes.append(rva)
+if profile:
+    (out/('passed-'+pattern+'.json')).write_text(json.dumps(passes))
+if native:print('Native SSE comparisons:',native_count)
+print(pattern,'match',ok,'rejected at runtime',skipped,'imports excluded',imports)

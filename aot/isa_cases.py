@@ -12,6 +12,13 @@ def cases():
     for code in ('98','4898','6698','99','4899','6699'):
         for val in (0xffffffffffffffff,0x10000000800000ff):
             yield b'\x48\xb8'+struct.pack('<Q',val)+bytes.fromhex(code+'c3')
+    for op in ('0f14c1','0f15c1','660f14c1','660f15c1','0f1401','0f1501'):
+        yield bytes.fromhex(op+'c3')
+    for mask in (0,0x1b,0x4e,0x93,0xe4,0xff):
+        for op in ('0fc6c1','660f70c1','0fc6c0','660f70c0'):
+            yield bytes.fromhex(op)+bytes([mask,0xc3])
+    for op in ('58','59','5c'):
+        yield bytes.fromhex('0f57c0 0f57c9 f30f'+op+'c1 c3')
     for prefix in ('f2','f3'):
         for form in ('0f10c1','0f11c1','0f1001','0f1101'):
             yield bytes.fromhex(prefix+form+'c3')

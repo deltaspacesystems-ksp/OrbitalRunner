@@ -4,6 +4,7 @@ from bisect import bisect_right
 from iced_x86 import (Decoder, Register as R, RegisterExt as RE, Mnemonic as M,
                       OpKind as K, MemorySizeExt, EncodingKind, Code, RflagsBits)
 from lift import require, Unsupported, reg, address
+from lanes import lanes, LANES
 from integer import integer, conditions, flag_expr, SHIFT, shift
 
 HEADER = Path(__file__).with_name('guest.h').read_text()
@@ -104,6 +105,7 @@ def move_lane(i):
 
 def scalar(i):
     m=i.mnemonic
+    if i.code in LANES:return lanes(i)
     if m in SHIFT:return shift(i)
     if i.code in SCALAR_VECTOR:return move_lane(i)
     if m in (M.NOP,M.PAUSE):return []
