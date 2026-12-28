@@ -16,6 +16,7 @@ struct Dashboard: View {
     var body: some View {
         NavigationStack {
             List {
+                SteamPanel()
                 Section("Direct3D 11 → Metal") {
                     if let preview { Image(decorative: preview, scale: 1).resizable().aspectRatio(contentMode: .fit) }
                     Text(metal)
@@ -37,7 +38,7 @@ struct Dashboard: View {
                     Text(runtimeResult)
                     Text("Testy na własnych przykładach. Bez JIT i interpretera.").font(.footnote)
                 }
-                Section("Wersja 0.5") {
+                Section("Wersja 0.6") {
                     Text("Test sprzętu i plików. Ta kompilacja nie uruchamia jeszcze aplikacji Windows.")
                 }
             }
@@ -87,5 +88,6 @@ func inspect(_ root: URL) -> String {
         return "\(api)\nEXE • PE x86-64\nPAK • \(size) B\n" + (size == 2911212383 ? "Rozmiar zgodny z kompilacją 27271880." : "Rozmiar inny niż w kompilacji 27271880.")
     } catch { return "Sprawdź folder Astro i dostęp do plików.\n" + error.localizedDescription }
 }
+
 
 

@@ -23,7 +23,7 @@ jobs:
           path: fixture.c
   build:
     needs: translate
-    runs-on: macos-15-intel
+    runs-on: macos-26
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6

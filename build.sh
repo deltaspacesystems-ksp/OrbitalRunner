@@ -7,7 +7,7 @@ with open('Payload/OrbitalRunner.app/Info.plist','wb') as f:
     plistlib.dump(dict(CFBundleIdentifier='dev.deltaspacesystems.orbitalrunner',
         CFBundleName='OrbitalRunner', CFBundleDisplayName='Orbital Runner',
         CFBundleExecutable='OrbitalRunner', CFBundlePackageType='APPL',
-        CFBundleInfoDictionaryVersion='6.0',CFBundleVersion='6',CFBundleShortVersionString='0.5',
+        CFBundleInfoDictionaryVersion='6.0',CFBundleVersion='7',CFBundleShortVersionString='0.6',NSSupportsLiveActivities=True,
         MinimumOSVersion='17.0',UIDeviceFamily=[1],LSRequiresIPhoneOS=True,
         UIFileSharingEnabled=True,LSSupportsOpeningDocumentsInPlace=True,
         UILaunchScreen={},UISupportedInterfaceOrientations=['UIInterfaceOrientationPortrait']),f)
@@ -29,13 +29,15 @@ cp "$work/iphoneos.metallib" "$app/Probe.metallib"
 xcrun clang -O2 -ffp-contract=off -c "$work/fixture.c" -o "$work/mac.o"
 xcrun swiftc -parse-as-library -import-objc-header App/AOT.h "$work/mac.o" App/Probe.swift aot/MetalCheck.swift -o "$work/macprobe"
 "$work/macprobe" "$work/macosx.metallib"
-xcrun --sdk iphoneos swiftc -import-objc-header App/AOT.h "$work/fixture.o" -O -parse-as-library -target arm64-apple-ios17.0 -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" App/*.swift -o "$app/OrbitalRunner"
+source steam-build.sh
+xcrun --sdk iphoneos swiftc -j 4 -import-objc-header "$work/Bridge.h" "${steamFiles[@]}" "$work"/Steam/*.c.o -lz -llzma "$work/fixture.o" -O -parse-as-library -target arm64-apple-ios17.0 -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" App/*.swift -o "$app/OrbitalRunner"
 plutil -lint "$app/Info.plist"
 lipo "$app/OrbitalRunner" -verify_arch arm64
 codesign --force -s - "$app"
 codesign --verify "$app"
 zip -qry OrbitalRunner.ipa Payload
 unzip -t OrbitalRunner.ipa
+
 
 
 
