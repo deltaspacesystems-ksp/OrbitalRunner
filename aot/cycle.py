@@ -38,6 +38,7 @@ def verify(tag):
         '-ffreestanding','-fno-stack-protector','-fno-vectorize','-fno-slp-vectorize',
         '-c',str(out/'blocks.c'),'-o',str(out/'blocks.o')],check=True)
     passed=set()
+    uncertain=set()
     counts={}
     entries=set(json.loads((out/'regions.txt').read_text()))
     for pattern in ('random','pointers','aligned','zero'):
@@ -46,7 +47,10 @@ def verify(tag):
         if not results<=entries:raise ValueError('Unexpected comparison output')
         counts[pattern]=len(results)
         passed.update(results)
-    summary=dict(sample=len(entries),compared=len(passed),notCompared=len(entries-passed),matches=counts)
+        uncertain.update(json.loads((out/('uncertain-'+pattern+'.json')).read_text()))
+    summary=dict(sample=len(entries),compared=len(passed),notCompared=len(entries-passed),
+                 inconclusiveSSE=len(uncertain),onlyInconclusive=len(uncertain-passed),
+                 clean=len(passed-uncertain),notReached=len(entries-(passed|uncertain)),matches=counts)
     print(tag,summary)
     (out/'results.json').write_text(json.dumps(summary,indent=2))
     if not passed:raise RuntimeError('No completed comparisons')

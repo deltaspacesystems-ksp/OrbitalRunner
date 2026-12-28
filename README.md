@@ -1,6 +1,13 @@
 # Orbital Runner
 
-Wersja 0.4 zawiera testy statycznej rekompilacji x86-64 do ARM64. GitHub Actions przekształca własne przykłady do C na Linuksie, uruchamia testy na macOS, kompiluje je dla iOS i sprawdza kod NEON. IPA nie zawiera gry ani środowiska Windows. Testy w aplikacji działają bez JIT i interpretera.
+Orbital Runner 0.8.1 zawiera launcher Steam i testy rekompilacji x86-64 do ARM64. **Aplikacja nie uruchamia jeszcze Astroneera.** IPA zawiera wyłącznie własne przykłady testowe, bez plików gry i bez ich translacji. Przykłady nie używają JIT ani interpretera.
+
+## Co sprawdza aplikacja
+
+- Logowanie QR, sprawdzanie wersji i instalacja z serwerów Steam korzystają z [SwiftSteam z projektu Madeira](https://github.com/willfaust/Madeira/tree/206f98e7051f018801b2ee6bc741b2e9c410301a/app/Madeira/SwiftSteam). Skrypt steam-build.sh pobiera wskazaną wersję i zmienia nazwę usługi przechowującej tokeny w pęku kluczy. Kod klienta jest dostępny na licencji GPL-3.0-or-later. Pliki licencji i informacje o autorach są dołączone do IPA. Testy CI nie używają konta Steam.
+- Test grafiki wykonuje własne wywołania w ograniczonym modelu D3D11 z ustalonym układem wierzchołków i własnymi shaderami Metal. Sprawdza kolory wyrenderowanej klatki. Nie wczytuje shaderów gry.
+- Test WinSock przesyła datagram między dwoma lokalnymi gniazdami UDP. Nie otwiera sesji multiplayer ani połączenia ze Steamworks.
+- OrbitalRunner.ipa jest wariantem bez rozszerzenia. OrbitalRunner-Live.ipa zawiera rozszerzenie WidgetKit do prezentacji postępu pobierania na ekranie blokady i w Dynamic Island. Obsługa wymaga podpisania także rozszerzenia oraz uruchomienia w środowisku obsługującym Live Activities. Wskaźnik nie gwarantuje pobierania w tle.
 
 ## Wywołania między funkcjami i środowisko Win64
 
@@ -16,12 +23,42 @@ Te limity dotyczą środowiska testowego. Uruchomienie całej gry wymaga m.in. k
 
 ## Zakres translatora
 
-- Funkcja compile_body w aot/blocks.py rozpoznaje osiągalne instrukcje w pojedynczym obszarze i generuje etykiety C. Obsługuje m.in. skoki bezpośrednie, porównania, pętle, wewnętrzne CALL i RET. Rejestry flag obejmują ZF, SF, CF i OF. Limit kroków zatrzymuje zapętlenia. Nieznany cel lub nieobsługiwana instrukcja przerywa tłumaczenie danego obszaru.
+- Funkcja compile_body w aot/blocks.py rozpoznaje osiągalne instrukcje w przekazanych obszarach i generuje etykiety C. Obsługuje m.in. skoki bezpośrednie, porównania, pętle, wewnętrzne CALL i RET. Rejestry flag obejmują ZF, SF, CF i OF. Limit kroków zatrzymuje zapętlenia. Nieznany cel lub nieobsługiwana instrukcja przerywa tłumaczenie danego obszaru.
 - Wybrane działania SSE, AVX i AVX2 na wektorach 32-bitowych liczb całkowitych i float korzystają z wektorów Clang. Wektory 256-bitowe są dzielone na dwie połówki. Obsługiwane są też wybrane wyrównane i niewyrównane transfery między pamięcią a rejestrami. Nie ma pełnej emulacji MXCSR ani gwarancji zgodności wyjątkowych wartości zmiennoprzecinkowych.
 - Guest w aot/guest.h zawiera bufor pamięci, stos i rejestry. Statyczne wywołania przez rozpoznane pozycje IAT korzystają z lokalnych implementacji GetLastError, SetLastError, memcpy, memmove, memset, memcmp i strlen. Pozostałe funkcje Win64 opisano powyżej.
 - Testy lokalne korzystają z emulatorów tylko na komputerze. Artefakt IPA zawiera skompilowane przykłady z aot/fixtures.py.
 
-## Lokalna analiza AOT
+## Powtarzalny cykl na Windows
+
+Zainstaluj lokalne zależności w katalogu projektu. Wskaż legalnie zainstalowany EXE lub DLL. Poniższe polecenia porównują wyniki bez uruchamiania gry na Windows.
+
+```powershell
+python -m pip install --target .tools -r aot/local.txt
+$env:PYTHONPATH = '.tools'
+$exe = 'D:\SteamLibrary\steamapps\common\ASTRONEER\Astro\Binaries\Win64\Astro-Win64-Shipping.exe'
+python aot/cycle.py $exe pierwszy --sample 128
+# Po zmianie translatora wybierz nową nazwę profilu.
+python aot/cycle.py $exe drugi --prior pierwszy --sample 128
+python aot/cycle.py $exe regresja --replay pierwszy drugi
+```
+
+Skrypt wybiera z tabeli wyjątków wpisy do 512 bajtów w sekcji .text. Z każdego adresu śledzi osiągalne bezpośrednie skoki i wywołania w tej sekcji. Domyślny limit to 256 różnych instrukcji na analizowany punkt startowy. Rozpoznanie domkniętego grafu oznacza, że translator wygenerował kod C z co najmniej jedną osiągalną instrukcją powrotu. Nie gwarantuje to poprawnego wykonania ani zakończenia pętli. Wpisy tabeli mogą opisywać nakładające się fragmenty programu. Ich liczba nie określa procentu gotowości gry.
+
+Pierwsza próbka pochodzi z grafów wychodzących poza pierwotny zakres. Kolejne próbki z --prior obejmują tylko nowo przyjęte punkty. Poprzedni profil musi odpowiadać temu samemu obrazowi PE. Opcja --replay ponownie generuje i kompiluje wybrane wcześniej próbki. Pliki .local zawierają dane prywatne gry i nie trafiają do Git. Wynik results.json podaje liczbę różnych przypadków porównanych na co najmniej jednym z czterech zestawów danych oraz liczbę przypadków bez ukończonego porównania.
+
+### Autorskie testy instrukcji
+
+Na Windows x64 z AVX można zweryfikować 30 operacji zamiany kolejności elementów SSE także na fizycznym procesorze. Unicorn 2.1.4 w tym środowisku zmieniał nieużywaną górną połowę YMM w wybranych operacjach legacy SSE. Opcja --native-sse działa tylko z autorskimi testami isa_cases.py i sprawdza dolne 128 bitów również względem emulatora. Nie wykonuje natywnie żadnych instrukcji z gry.
+
+W testach rzeczywistych plików PE znana rozbieżność SSE pozostaje nierozstrzygnięta. Dotyczy wyłącznie ścieżek z kodowaniem legacy, w których dolne 128 bitów jest zgodne, a górna połowa ARM64 zachowała stan wejściowy dla rejestru używanego przez instrukcję mieszania. Pozostałe różnice przerywają test. Pole clean liczy przypadki z co najmniej jednym pełnym porównaniem i bez takiej rozbieżności. Pole inconclusiveSSE obejmuje każdy przypadek, w którym ją odnotowano. Pole notReached liczy przypadki, w których żadna z prób nie dotarła do porównania.
+
+```powershell
+python aot/isa_cases.py
+.\.tools\ziglang\zig.exe cc -target aarch64-ios -O1 -g0 -ffp-contract=off -ffreestanding -fno-stack-protector -fno-vectorize -fno-slp-vectorize -c .local/isa/blocks.c -o .local/isa/blocks.o
+python aot/compare_regions.py --profile isa --pattern aligned --native-sse
+```
+
+## Wcześniejsze narzędzia analizy AOT
 
 W PowerShell w katalogu repozytorium uruchom poniższe polecenia. Użyj osobnego katalogu projektu dla każdej wersji gry, aby nie mieszać wyników. Podaj własną ścieżkę instalacji Steam.
 
@@ -53,7 +90,7 @@ Test linked sprawdza bezpośrednio powiązane zakresy EXE bez importów. Test in
 
 Skrypt regions.py wybiera z tabeli wyjątków EXE zakresy o długości do 512 bajtów. Wpisy mogą reprezentować fragmenty funkcji. compare_regions.py zakłada adres bazowy 0x140000000 i układ bieżącej wersji gry. Każdy porównywany fragment dostaje jeden deterministyczny zestaw danych. Sprawdzane są rejestry ogólne, cztery flagi, pamięć oraz rejestry wektorowe dla kodu SIMD. Test pomija importy. Kod powrotu 0 z translatora oznacza przerwanie próby, a nie poprawny wynik. Nie używaj tych statystyk do oceny procentu gotowości gry.
 
-Starszy skaner z 0.2 szuka wpisów tabeli wyjątków i celów bezpośrednich wywołań. Liniowe dekodowanie może objąć dane, pominąć kod lub wskazać fragmenty funkcji. Analizujemy do 96 bajtów od każdego kandydata. Translator przyjmuje wybrane operacje całkowitoliczbowe i odczyty z ograniczonego bufora. Odrzuca nieobsługiwane instrukcje. Test porównuje 16 rejestrów ogólnego przeznaczenia przed RET w dwóch emulatorach na komputerze. Nie porównuje flag, efektów RET ani zachowania całego programu. Przypadki poza buforem są pomijane. 
+Starszy skaner z 0.2 szuka wpisów tabeli wyjątków i celów bezpośrednich wywołań. Liniowe dekodowanie może objąć dane, pominąć kod lub wskazać fragmenty funkcji. Analizujemy do 96 bajtów od każdego kandydata. Translator przyjmuje wybrane operacje całkowitoliczbowe i odczyty z ograniczonego bufora. Odrzuca nieobsługiwane instrukcje. Test porównuje 16 rejestrów ogólnego przeznaczenia przed RET w dwóch emulatorach na komputerze. Nie porównuje flag, efektów RET ani zachowania całego programu. Przypadki poza buforem są pomijane.
 
 ## Budowanie
 
@@ -61,7 +98,7 @@ W GitHub Actions wybierz Orbital Runner IPA → Run workflow → main. Po udanym
 
 ## Test
 
-Test GPU działa bez plików gry. Opcjonalnie wskaż w aplikacji folder ASTRONEER zawierający Astro i Engine. Aplikacja otwiera folder tylko do odczytu. Oczekuje 64-bitowego nagłówka PE, sprawdza rozmiar głównego PAK względem kompilacji 27271880 i szuka biblioteki Steamworks v151. Zgodność rozmiaru nie potwierdza pełnej integralności. Test Metal nie sprawdza translacji DirectX ani JIT.
+Test GPU działa bez plików gry. Opcjonalnie wskaż w aplikacji folder ASTRONEER zawierający Astro i Engine. Aplikacja otwiera folder tylko do odczytu. Oczekuje 64-bitowego nagłówka PE, odczytuje sekcję punktu wejścia i rozmiar głównego PAK i szuka biblioteki Steamworks v151. Zgodność rozmiaru nie potwierdza pełnej integralności. Test Metal sprawdza ścieżkę własnego przykładu.
 
 ## Wymagania kolejnego etapu
 

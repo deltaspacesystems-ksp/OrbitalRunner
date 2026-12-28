@@ -1,7 +1,8 @@
 """Compare translated EXE blocks with x86 in isolated host emulators."""
 import json, struct, random, sys
 from pathlib import Path
-from iced_x86 import Decoder, RflagsBits
+from iced_x86 import Decoder, RflagsBits, EncodingKind, Register as R
+from lanes import PERMUTE, PSHUF, SHUF
 import lief, unicorn as u
 from unicorn import x86_const as X, arm64_const as A
 
@@ -59,9 +60,12 @@ if pattern=='pointers':ref=struct.pack('<Q',mem+size//2)*(size//8)
 if pattern=='zero':ref=bytes(size)
 vec=bytes(512)
 def visit(cpu,addr,n,_):
-    global depth,finished,undefined_of
-    if watch_flags:
+    global depth,finished,undefined_of,legacy_only
+    if watch_flags or watch_vectors:
         op=Decoder(64,bytes(cpu.mem_read(addr,n))).decode()
+        if op.encoding!=EncodingKind.LEGACY:legacy_only=False
+        if op.code in PERMUTE or op.code in (SHUF,PSHUF):
+            shuffled.add(op.op0_register-R.XMM0)
         if op.rflags_modified & RflagsBits.OF:
             undefined_of=bool(op.rflags_undefined & RflagsBits.OF)
     if n==1 and cpu.mem_read(addr,1)==b'\xc3':
@@ -75,6 +79,7 @@ def visit(cpu,addr,n,_):
 x.hook_add(u.UC_HOOK_CODE,visit)
 ok=skipped=imports=0
 passes=[]
+uncertain=[]
 native=None
 native_count=0
 if '--native-sse' in sys.argv:
@@ -119,6 +124,9 @@ for (rva,raw),body in zip(blocks.items(),bodies):
     if not a.reg_read(A.UC_ARM64_REG_X0):
         skipped+=1
         continue
+    watch_vectors='g->v[' in body
+    legacy_only=True
+    shuffled=set()
     watch_flags="no_of=1;" in body
     undefined_of=False
     depth=0
@@ -132,7 +140,8 @@ for (rva,raw),body in zip(blocks.items(),bodies):
     want=tuple((flags>>k)&1 for k in (6,7,0,11))
     compare=3 if undefined_of else 4
     assert got[:compare]==want[:compare],('flags',rva,got,want)
-    if 'g->v[' in body:
+    partial=False
+    if watch_vectors:
         for j in range(16):
             expected=x.reg_read(X.UC_X86_REG_YMM0+j).to_bytes(32,'little')
             if native and j==0:
@@ -142,10 +151,22 @@ for (rva,raw),body in zip(blocks.items(),bodies):
                     assert verified[:16]==expected[:16] and verified[16:]==vec[16:32]
                     expected=verified
                     native_count+=1
-            assert expected==a.mem_read(state+128+j*32,32),('vector',rva)
+            actual=a.mem_read(state+128+j*32,32)
+            if actual!=expected:
+                # Quarantine only the exact legacy SSE discrepancy reproduced
+                # with the independent native tests. Never count it as a pass.
+                if (legacy_only and j in shuffled and actual[:16]==expected[:16]
+                        and actual[16:]==vec[32*j+16:32*j+32] and not native):
+                    partial=True
+                else:
+                    raise AssertionError(('vector',rva,j))
+    if partial:
+        uncertain.append(rva)
+        continue
     ok+=1
     passes.append(rva)
 if profile:
+    (out/('uncertain-'+pattern+'.json')).write_text(json.dumps(uncertain))
     (out/('passed-'+pattern+'.json')).write_text(json.dumps(passes))
 if native:print('Native SSE comparisons:',native_count)
-print(pattern,'match',ok,'rejected at runtime',skipped,'imports excluded',imports)
+print(pattern,'match',ok,'rejected at runtime',skipped,'imports excluded',imports,'SSE inconclusive',len(uncertain))
