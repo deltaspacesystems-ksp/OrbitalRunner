@@ -5,7 +5,7 @@ from iced_x86 import (Decoder, Register as R, RegisterExt as RE, Mnemonic as M,
                       OpKind as K, MemorySizeExt, EncodingKind, Code, RflagsBits)
 from lift import require, Unsupported, reg, address
 from lanes import lanes, LANES
-from integer import integer, conditions, flag_expr, SHIFT, shift
+from integer import integer, conditions, flag_expr, SHIFT, shift, LOCKED
 
 HEADER = Path(__file__).with_name('guest.h').read_text()
 IMPORTS = {
@@ -190,7 +190,7 @@ def compile_body(raw,name,base=0x1000,imports=None,*,regions=None,targets=None,r
         if not start<=pc<start+len(chunk): raise Unsupported("outside")
         i=Decoder(64,chunk[pc-start:pc-start+15],ip=pc).decode()
         if trace is not None: trace[pc]=i.code
-        if i.has_lock_prefix and not (i.mnemonic==M.XCHG and i.op0_kind==K.MEMORY):
+        if i.has_lock_prefix and not ((i.mnemonic==M.XCHG or i.mnemonic in LOCKED) and i.op0_kind==K.MEMORY):
             raise Unsupported("locked operation")
         if i.has_segment_prefix:raise Unsupported("segment prefix")
         require(not i.is_invalid)

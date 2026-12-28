@@ -4,6 +4,13 @@ import struct,json
 from blocks import compile_body, HEADER
 
 def cases():
+    for prefix in ('','66','48'):
+        for code in ('0fc111','0fb111','ff01','ff09','0111','2911','0911','2111','3111','8309ff'):
+            for val in (0x7fffffffffffffff,0x8000000080000000,0xffffffffffffffff):
+                yield b'\x48\xb8'+struct.pack('<Q',val)+bytes.fromhex('488901 f0'+prefix+code+' c3')
+        yield bytes.fromhex('48c70101000000 31c0 f0'+prefix+'0fb111 c3')
+    for code in ('0fc011','0fb011','fe01','fe09'):
+        yield bytes.fromhex('c6017f b07f f0'+code+' c3')
     for code in ('86c4','86ca','6687ca','87ca','4887ca','4990','4892',
                  '8611','668711','8711','488711','f0488711','488709'):
         yield bytes.fromhex(code+' c3')

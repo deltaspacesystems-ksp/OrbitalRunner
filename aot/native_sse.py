@@ -14,7 +14,7 @@ names={M.UNPCKLPS:'unpcklps',M.UNPCKHPS:'unpckhps',M.UNPCKLPD:'unpcklpd',
 def build():
     if not ctypes.windll.kernel32.IsProcessorFeaturePresent(39):raise RuntimeError('AVX unavailable')
     root=Path('.local/isa')
-    asm=['.text']
+    asm=['.text','.globl cas32','cas32:','movq %rdx,%rax','lock cmpxchgl %r8d,(%rcx)','ret']
     mapping={}
     for j,raw in enumerate(cases()):
         i=Decoder(64,raw).decode()
@@ -29,7 +29,7 @@ def build():
     source=root/'oracle.s'
     source.write_text('\n'.join(asm)+'\n')
     export=root/'exports.c'
-    export.write_text('\n'.join(f'#pragma comment(linker, "/export:{fn}")' for fn,_ in mapping.values())+'\n')
+    export.write_text('#pragma comment(linker, "/export:cas32")\n'+'\n'.join(f'#pragma comment(linker, "/export:{fn}")' for fn,_ in mapping.values())+'\n')
     path=(root/'native.dll').resolve()
     subprocess.run(['.tools/ziglang/zig.exe','cc','-shared','-mavx',str(source),str(export),'-o',str(path)],check=True)
     lib=ctypes.CDLL(str(path))
@@ -46,4 +46,12 @@ def build():
         ctypes.memmove(ctypes.addressof(buf)+align,data,16)
         fn(ctypes.addressof(buf)+align,v)
         return v.raw[:32]
+    def cas32(value,desired):
+        memory=ctypes.c_uint64(value)
+        fn=lib.cas32
+        fn.argtypes=(ctypes.c_void_p,ctypes.c_uint64,ctypes.c_uint32)
+        fn.restype=ctypes.c_uint64
+        result=fn(ctypes.byref(memory),value,desired)
+        return result,memory.value
+    compare.cas32=cas32
     return compare

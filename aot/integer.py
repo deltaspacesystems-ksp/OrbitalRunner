@@ -60,8 +60,45 @@ def multiply(i):
     else:out.append(put('p'))
     return out
 
+LOCKED={M.XADD,M.INC,M.DEC,M.CMPXCHG,M.ADD,M.SUB,M.AND,M.OR,M.XOR}
+def atomic_memory(i):
+    require(i.op0_kind==K.MEMORY)
+    m=i.mnemonic
+    w=MemorySizeExt.size(i.memory_size)
+    require(w in TYPES)
+    t=TYPES[w]
+    shift=8*w-1
+    out=[f'U p={address(i)};B *ptr=writable(g,p,{w});',
+         f'if(!ptr||p%{w}||(U)ptr%{w})return 0;{t} *slot=({t}*)ptr;']
+    if m in (M.INC,M.DEC):src='1'
+    elif i.op1_kind==K.REGISTER:
+        width,src,put=operand(i.op1_register)
+        require(w==width)
+    else:
+        require(i.op1_kind in IMMEDIATES and m not in (M.CMPXCHG,M.XADD))
+        src=f'{i.immediate(1)}ULL'
+    if m==M.CMPXCHG:
+        _,acc,write=operand({1:R.AL,2:R.AX,4:R.EAX,8:R.RAX}[w])
+        out.extend([f'{t} a={acc},b=a,desired={src};',
+                    'if(!__atomic_compare_exchange_n(slot,&b,desired,0,__ATOMIC_SEQ_CST,__ATOMIC_SEQ_CST)){'+write('b')+'}',
+                    f'{t} v=({t})(a-b);'])
+        op='-'
+    else:
+        op=OPS.get(m,{M.XADD:'+',M.INC:'+',M.DEC:'-'}.get(m))
+        fn={'+':'add','-':'sub','|':'or','&':'and','^':'xor'}[op]
+        out.append(f'{t} b=({t})({src}),a=__atomic_fetch_{fn}(slot,b,__ATOMIC_SEQ_CST),v=({t})(a{op}b);')
+        if m==M.XADD:out.append(put('a'))
+    out.append(f'g->z=v==0;g->s=v>>{shift};')
+    if op in ('+','-'):
+        if m not in (M.INC,M.DEC):out.append('g->c=v<a;' if op=='+' else 'g->c=a<b;')
+        mask='(~(a^b))' if op=='+' else '(a^b)'
+        out.append(f'g->o=({mask}&(a^v))>>{shift};')
+    else:out.append('g->c=g->o=0;')
+    return out
+
 def integer(i,cmov,setcc):
     m=i.mnemonic
+    if i.has_lock_prefix and m in LOCKED:return atomic_memory(i)
     if m==M.XCHG:
         if i.op0_kind==K.MEMORY:
             w,src,put=operand(i.op1_register)

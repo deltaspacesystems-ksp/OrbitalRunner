@@ -120,6 +120,7 @@ passes=[]
 uncertain=[]
 native=None
 native_count=0
+cas_count=0
 if '--native-sse' in sys.argv:
     if out!=Path('.local/isa') or not profile:raise ValueError('Only for original fixtures')
     from native_sse import build
@@ -185,7 +186,19 @@ for (rva,raw),body in zip(blocks.items(),bodies):
     x.emu_start(entry,stop,count=1001)
     assert finished, rva
     assert expected_target is None or hit_target,('missing target',rva)
-    assert a.mem_read(state,128)==struct.pack('<16Q',*(x.reg_read(r) for r in regs)),('regs',rva)
+    expected_regs=[x.reg_read(r) for r in regs]
+    if native:
+        # Unicorn clears high RAX even when CMPXCHG succeeds. Only override
+        # for the original fixed MOV/CMPXCHG fixture after native verification.
+        case=raw_image[int(rva):int(rva)+18]
+        if case[:2]==bytes.fromhex('48b8') and case[10:]==bytes.fromhex('488901 f00fb111 c3'):
+            value=struct.unpack_from('<Q',case,2)[0]
+            actual_rax,actual_mem=native.cas32(value,inputs[2])
+            assert expected_regs[0]&0xffffffff==actual_rax&0xffffffff
+            assert x.mem_read(inputs[1],8)==struct.pack('<Q',actual_mem)
+            expected_regs[0]=actual_rax
+            cas_count+=1
+    assert a.mem_read(state,128)==struct.pack('<16Q',*expected_regs),('regs',rva)
     assert a.mem_read(mem,size)==x.mem_read(mem,size),('memory',rva)
     flags=x.reg_read(X.UC_X86_REG_EFLAGS)
     got=struct.unpack('<4I',a.mem_read(state+640+24,16))
@@ -224,5 +237,5 @@ if profile:
         out.mkdir(exist_ok=True)
     (out/('uncertain-'+pattern+'.json')).write_text(json.dumps(uncertain))
     (out/('passed-'+pattern+'.json')).write_text(json.dumps(passes))
-if native:print('Native SSE comparisons:',native_count)
+if native:print('Native SSE comparisons:',native_count,'native CMPXCHG:',cas_count)
 print(pattern,'match',ok,'rejected at runtime',skipped,'imports excluded',imports,'SSE inconclusive',len(uncertain))
