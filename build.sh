@@ -13,11 +13,7 @@ with open('Payload/OrbitalRunner.app/Info.plist','wb') as f:
         UILaunchScreen={},UISupportedInterfaceOrientations=['UIInterfaceOrientationPortrait']),f)
 PY
 work=$(mktemp -d)
-python3 -m venv "$work/venv"
-source "$work/venv/bin/activate"
-python3 -m pip install -r aot/requirements.txt
-python3 aot/test.py
-python3 aot/lift.py > "$work/fixture.c"
+cp fixture.c "$work/fixture.c"
 echo 'int main(void) { return !orbital_test(); }' > "$work/check.c"
 xcrun clang -O2 "$work/fixture.c" "$work/check.c" -o "$work/check"
 "$work/check"
@@ -29,4 +25,5 @@ codesign --force -s - "$app"
 codesign --verify "$app"
 zip -qry OrbitalRunner.ipa Payload
 unzip -t OrbitalRunner.ipa
+
 

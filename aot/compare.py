@@ -3,8 +3,8 @@ from pathlib import Path
 import struct, random, lief, unicorn as u
 from unicorn import x86_const as X, arm64_const as A
 
-obj = lief.parse('.local/native.o')
-assert not obj.has_section('.rela.text')
+obj = lief.parse('.local/ios.o')
+assert not list(obj.get_section('__text').relocations)
 symbols = {s.name:s.value for s in obj.symbols}
 raws = Path('.local/cases.txt').read_text().splitlines()
 BASE, DATA, STATE, END = 0x100000, 0x400000, 0x900000, 0x980000
@@ -15,7 +15,7 @@ for cpu in (x,a):
     cpu.mem_map(BASE,0x200000)
     cpu.mem_map(DATA,size)
     cpu.mem_map(STATE,0x100000)
-a.mem_write(BASE,bytes(obj.get_section('.text').content))
+a.mem_write(BASE,bytes(obj.get_section('__text').content))
 regs = [getattr(X,'UC_X86_REG_R'+s) for s in 'AX CX DX BX SP BP SI DI 8 9 10 11 12 13 14 15'.split()]
 rng = random.Random(57)
 ok, skipped, seen = 0,0,set()
@@ -37,7 +37,7 @@ for mode in range(3):
             a.reg_write(A.UC_ARM64_REG_X0+k,v)
         a.reg_write(A.UC_ARM64_REG_LR,END)
         a.reg_write(A.UC_ARM64_REG_SP,END-16)
-        a.emu_start(BASE+symbols['leaf'+str(n)],END,count=1024)
+        a.emu_start(BASE+symbols['_leaf'+str(n)],END,count=1024)
         assert a.reg_read(A.UC_ARM64_REG_PC)==END
         if not a.reg_read(A.UC_ARM64_REG_X0):
             skipped+=1
@@ -50,3 +50,4 @@ for mode in range(3):
         ok+=1
         seen.add(n)
 print('equal:',ok,'outside memory:',skipped,'distinct checked:',len(seen),'of',len(raws))
+

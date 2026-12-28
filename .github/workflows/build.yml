@@ -3,13 +3,33 @@ on: [push, workflow_dispatch]
 permissions:
   contents: read
 jobs:
+  translate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: |
+          python3 -m venv .venv
+          source .venv/bin/activate
+          python3 -m pip install -r aot/requirements.txt
+          python3 aot/test.py
+          python3 aot/lift.py > fixture.c
+      - uses: actions/upload-artifact@v6
+        with:
+          name: test-source
+          path: fixture.c
   build:
+    needs: translate
     runs-on: macos-15-intel
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+      - uses: actions/download-artifact@v7
+        with:
+          name: test-source
       - run: bash build.sh
       - uses: actions/upload-artifact@v6
         with:
@@ -17,5 +37,3 @@ jobs:
           path: OrbitalRunner.ipa
           if-no-files-found: error
           retention-days: 14
-
-
