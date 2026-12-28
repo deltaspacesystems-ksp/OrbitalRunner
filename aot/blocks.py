@@ -157,7 +157,8 @@ def compile_body(raw,name,base=0x1000,imports=None,*,regions=None,targets=None,r
         if not start<=pc<start+len(chunk): raise Unsupported("outside")
         i=Decoder(64,chunk[pc-start:pc-start+15],ip=pc).decode()
         if trace is not None: trace[pc]=i.code
-        if i.has_lock_prefix:raise Unsupported("locked operation")
+        if i.has_lock_prefix and not (i.mnemonic==M.XCHG and i.op0_kind==K.MEMORY):
+            raise Unsupported("locked operation")
         if i.has_segment_prefix:raise Unsupported("segment prefix")
         require(not i.is_invalid)
         nxt=i.next_ip
@@ -224,7 +225,8 @@ def compile_body(raw,name,base=0x1000,imports=None,*,regions=None,targets=None,r
         # A later instruction may not consume undefined overflow, including
         # after a branch merge. Preserve this guard through calls and returns.
         if i.rflags_read & RflagsBits.OF:lines.insert(0,'if(no_of)return 0;')
-        if i.rflags_modified & RflagsBits.OF:
+        dynamic_rotate=m in (M.ROL,M.ROR) and i.op1_kind==K.REGISTER
+        if not dynamic_rotate and i.rflags_modified & RflagsBits.OF:
             lines.insert(0,'no_of=1;' if i.rflags_undefined & RflagsBits.OF else 'no_of=0;')
         zs=RflagsBits.ZF|RflagsBits.SF
         if i.rflags_modified & zs:

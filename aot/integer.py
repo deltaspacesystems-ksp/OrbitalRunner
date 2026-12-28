@@ -62,6 +62,19 @@ def multiply(i):
 
 def integer(i,cmov,setcc):
     m=i.mnemonic
+    if m==M.XCHG:
+        if i.op0_kind==K.MEMORY:
+            w,src,put=operand(i.op1_register)
+            require(w==MemorySizeExt.size(i.memory_size) and w in (1,2,4,8))
+            t=TYPES[w]
+            return [f'U p={address(i)};if(!valid(g,p,{w})||p%{w})return 0;',
+                    f'B *ptr=g->mem+(p-g->base);if((U)ptr%{w})return 0;',
+                    f'{t} old=__atomic_exchange_n(({t}*)ptr,{src},__ATOMIC_SEQ_CST);',put('old')]
+        require(i.op0_kind==i.op1_kind==K.REGISTER)
+        w,a,put_a=operand(i.op0_register)
+        other,b,put_b=operand(i.op1_register)
+        require(w==other)
+        return [f'U x={a},y={b};',put_a('y'),put_b('x')]
     if m in (M.IMUL,M.MUL):return multiply(i)
     if m in (M.ADC,M.SBB):
         require(i.op0_kind==K.REGISTER)
@@ -124,11 +137,21 @@ def integer(i,cmov,setcc):
 
 SHIFT={M.SHL,M.SAL,M.SHR,M.SAR,M.ROL,M.ROR}
 def shift(i):
-    """32/64-bit register forms with immediate counts, using only unsigned C shifts."""
-    require(i.op0_kind==K.REGISTER and i.op1_kind==K.IMMEDIATE8)
+    """32/64-bit register forms using only unsigned C shifts."""
+    require(i.op0_kind==K.REGISTER)
     width,read,put=operand(i.op0_register)
     require(width in (4,8))
     bits=8*width
+    if i.op1_kind==K.REGISTER:
+        require(i.op1_register==R.CL and i.mnemonic in (M.ROL,M.ROR))
+        left=i.mnemonic==M.ROL
+        expr=f'(a<<n)|(a>>({bits}-n))' if left else f'(a>>n)|(a<<({bits}-n))'
+        carry='v&1' if left else f'v>>{bits-1}'
+        overflow=f'(v>>{bits-1})^g->c' if left else f'((v>>{bits-1})^(v>>{bits-2}))&1'
+        return [f'W n=r[1]&{bits-1};{TYPES[width]} a={read},v=a;',
+                f'if(n){{v={expr};g->c={carry};no_of=n!=1;if(n==1)g->o={overflow};}}',
+                put('v')]
+    require(i.op1_kind==K.IMMEDIATE8)
     n=i.immediate(1)&(bits-1)
     if n==0:return [put(read)]
     t=TYPES[width]

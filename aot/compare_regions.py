@@ -100,7 +100,10 @@ def visit(cpu,addr,n,_):
         if op.encoding!=EncodingKind.LEGACY:legacy_only=False
         if op.code in PERMUTE or op.code in (SHUF,PSHUF):
             shuffled.add(op.op0_register-R.XMM0)
-        if op.rflags_modified & RflagsBits.OF:
+        if op.mnemonic in (M.ROL,M.ROR) and op.op1_register==R.CL:
+            count=cpu.reg_read(X.UC_X86_REG_CL)&(63 if op.op0_register>=R.RAX else 31)
+            if count:undefined_of=count!=1
+        elif op.rflags_modified & RflagsBits.OF:
             undefined_of=bool(op.rflags_undefined & RflagsBits.OF)
         if op.rflags_modified & (RflagsBits.ZF|RflagsBits.SF):
             undefined_zs=bool(op.rflags_undefined & (RflagsBits.ZF|RflagsBits.SF))
@@ -171,7 +174,7 @@ for (rva,raw),body in zip(blocks.items(),bodies):
     watch_vectors='g->v[' in body
     legacy_only=True
     shuffled=set()
-    watch_flags="no_of=1;" in body or "no_zs=1;" in body
+    watch_flags="no_of=1;" in body or "no_zs=1;" in body or "no_of=n" in body
     undefined_zs=False
     undefined_of=False
     depth=0
