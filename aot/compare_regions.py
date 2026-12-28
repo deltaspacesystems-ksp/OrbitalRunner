@@ -106,8 +106,8 @@ def visit(cpu,addr,n,_):
         elif op.rflags_modified & RflagsBits.OF:
             undefined_of=bool(op.rflags_undefined & RflagsBits.OF)
         if op.rflags_modified & (RflagsBits.ZF|RflagsBits.SF):
-            undefined_zs=bool(op.rflags_undefined & (RflagsBits.ZF|RflagsBits.SF))
-    if n==1 and cpu.mem_read(addr,1)==b'\xc3':
+            undefined_zs=(undefined_zs&~op.rflags_modified)|(op.rflags_undefined&(RflagsBits.ZF|RflagsBits.SF))
+    if n<=2 and bytes(cpu.mem_read(addr,n)) in (b'\xc3',b'\xf2\xc3',b'\xf3\xc3'):
         if not depth:
             finished=True
             cpu.emu_stop()
@@ -178,7 +178,7 @@ for (rva,raw),body in zip(blocks.items(),bodies):
     watch_vectors='g->v[' in body
     legacy_only=True
     shuffled=set()
-    watch_flags="no_of=1;" in body or "no_zs=1;" in body or "no_of=n" in body
+    watch_flags="no_of=1;" in body or "no_zs=(" in body or "no_of=n" in body
     undefined_zs=False
     undefined_of=False
     depth=0
@@ -204,8 +204,8 @@ for (rva,raw),body in zip(blocks.items(),bodies):
     got=struct.unpack('<4I',a.mem_read(state+640+24,16))
     want=tuple((flags>>k)&1 for k in (6,7,0,11))
     compare=3 if undefined_of else 4
-    first=2 if undefined_zs else 0
-    assert got[first:compare]==want[first:compare],('flags',rva,got,want)
+    bits=(RflagsBits.ZF,RflagsBits.SF,RflagsBits.CF,RflagsBits.OF)
+    assert all(got[k]==want[k] for k in range(compare) if not undefined_zs&bits[k]),('flags',rva,got,want)
     partial=False
     if watch_vectors:
         for j in range(16):

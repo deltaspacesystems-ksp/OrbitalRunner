@@ -1,5 +1,25 @@
 """Link separately lowered units by guest VA. Only generated functions are callable."""
 from blocks import compile_body, Unsupported, HEADER
+import struct
+
+def bind_slots(image,base,slots,units):
+    """Make address-taken imports callable via fixed guest VAs outside the PE."""
+    mapped=bytearray(image)
+    first=base+((len(image)+65535)&~65535)
+    bound={}
+    for index,(slot,symbol) in enumerate(sorted(slots.items())):
+        if not base<=slot<=base+len(image)-8:raise ValueError('IAT slot outside PE')
+        pc=first+16*index
+        if pc in units:raise ValueError('Import address collision')
+        offset=slot-pc-6
+        if not -(1<<31)<=offset<1<<31:raise ValueError('IAT out of range')
+        try:
+            body=compile_body(b'\xff\x25'+struct.pack('<i',offset),'unit'+str(pc),pc,module=Unit((),slots))
+        except Unsupported:continue
+        units[pc]=body
+        struct.pack_into('<Q',mapped,slot-base,pc)
+        bound[pc]=symbol
+    return bytes(mapped),bound
 
 class Unit:
     def __init__(self,roots,iat=()):
@@ -21,7 +41,7 @@ class Unit:
 PRELUDE="""
 typedef struct {U next,resume; W no_of,no_zs;} Flight;
 typedef struct {U caller,pc;} Continuation;
-typedef struct {U caller,pc,sp,depth,cursor,end;W check;} Initializers;
+typedef struct {U caller,pc,sp,depth,cursor,end;W check,exitIndex;U *once;} Initializers;
 """
 # Status 4/5 runs CRT constructor arrays, with 5 stopping at a nonzero result.
 LOOP="""
@@ -33,26 +53,64 @@ LOOP="""
         int status=step_unit(g,&f,entry,resume);
         if(status==0)return 0;
 process_status:
-        if(status==4||status==5){
+        if(status>=4&&status<=8){
             U a=g->r[1],b=g->r[2],sp=g->r[4];
+            W exitIndex=0;
+            U *once=0;
+            if(status==8){
+                B *ptr=writable(g,a,8);
+                if(!ptr||(a&7)||((U)ptr&7))return 0;
+                once=(U*)ptr;
+                U expected=0;
+                if(!__atomic_compare_exchange_n(once,&expected,1,0,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)){
+                    if(expected!=2)return 0;
+                    g->r[0]=1;once=0;
+                }
+                a=b=0;
+            }else if(status>=6){
+                int idx=crt_table(g,status==7?0:a,0);
+                if(idx<0||(status==6&&idx==0))return 0;
+                exitIndex=(W)idx+1;a=b=0;
+            }
             if(count==16||b<a||((a|b)&7))return 0;
             if(f.resume){
                 if(!valid(g,sp-8,8))return 0;
                 write_le(g,sp-8,f.resume,8);
             }
-            init[count++]=(Initializers){entry,f.resume,sp,depth,a,b,status==5};
+            init[count++]=(Initializers){entry,f.resume,sp,depth,a,b,status==5,exitIndex,once};
             if(status==5)g->r[0]=0;
+            status=4;
         }else if(status==1&&count&&init[count-1].depth==depth){
             Initializers *c=&init[count-1];
             U slot=c->sp-(c->pc?56:48);
             if(g->r[4]!=slot||!valid(g,slot,8)||read_le(g,slot,8)!=~0ULL)return 0;
             g->r[4]=c->sp;
+            if(c->once){
+                __atomic_store_n(c->once,(W)g->r[0]?2:0,__ATOMIC_RELEASE);
+                c->once=0;
+            }
             if(c->check&&(W)g->r[0])c->cursor=c->end;
             status=c->check?5:4;
         }
         if(status==4||status==5){
             Initializers *c=&init[count-1];
             U target=0;
+            if(c->once){
+                target=g->r[2];if(!target)return 0;
+                g->r[2]=g->r[8];g->r[8]=0;
+            }
+            if(c->exitIndex){
+                ModuleCRT *crt=g->crt;
+                W i=c->exitIndex-1;
+                U table=crt->table[i],first=crt->storage+2048*i;
+                if(crt->used[i]){
+                    target=read_le(g,first+8*--crt->used[i],8);
+                    if(!target||(table&&!store_guest(g,table+8,first+8*crt->used[i],8)))return 0;
+                }else{
+                    if(table)for(W j=0;j<3;j++)if(!store_guest(g,table+8*j,0,8))return 0;
+                    g->r[0]=0;
+                }
+            }
             while(c->cursor<c->end&&!target){
                 if(!g->budget)return 0;
                 g->budget--;
@@ -134,8 +192,17 @@ def fixture():
                   0xf120:'49ffc2 31c0 c3',0xf130:'49ffc2 b807000000 c3',
                   0xf140:'e8dbffffff c3'})
     imports.update({0xf108:'ucrtbase.dll!_initterm_e',0xf118:'api-ms-win-crt-runtime-l1-1-0.dll!_initterm'})
+    # Original DllMain-like entry. Save reason, read TEB and call through IAT.
+    codes[0x200000]='899100080000 65488b042530000000 48898108080000 488b8120000000 ffd0 c3'
+    codes[0x200100]='49ffc2 b801000000 c3'
+    codes[0x200110]='4d01d2 b801000000 c3'
+    for j,fn in enumerate(('_initialize_onexit_table','_register_onexit_function','_execute_onexit_table')):
+        pc=0x200200+16*j
+        codes[pc]='ff1502000000 c3'
+        imports[pc+8]='ucrtbase.dll!'+fn
     units={pc:compile_body(bytes.fromhex(code),f'unit{pc}',pc,module=Unit(codes,imports))
            for pc,code in codes.items()}
+    bind_slots(bytes(4096),0x200000,{0x200020:'kernel32.dll!GetCurrentThreadId'},units)
     return '\n'.join(link(units))+"""
 static int module_test(void){
     B memory[4096]={0},image[8]={0,80};

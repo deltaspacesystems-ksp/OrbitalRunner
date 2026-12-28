@@ -17,6 +17,12 @@ EXTRA = ('GetProcessHeap','HeapAlloc','HeapFree','VirtualAlloc','VirtualFree',
          'GetCurrentThreadId','CreateThread','CloseHandle','WaitForSingleObject',
          'WaitForSingleObjectEx','TlsAlloc','TlsFree','TlsGetValue','TlsSetValue')
 HOST_SERVICES=EXTRA+('GetSystemTimeAsFileTime','QueryPerformanceCounter','QueryPerformanceFrequency','GetCurrentProcessId')
+EXCEPTION_SERVICES={
+    '?__ExceptionPtrCreate@@YAXPEAX@Z':'exception_create',
+    '?__ExceptionPtrDestroy@@YAXPEAX@Z':'exception_destroy',
+    '?__ExceptionPtrToBool@@YA_NPEBX@Z':'exception_bool',
+    '?__ExceptionPtrCopy@@YAXPEAXPEBX@Z':'exception_copy',
+}
 
 def import_table(pe):
     pe.parse_data_directories(directories=[1,13])
@@ -29,16 +35,37 @@ def module_import(unit,i,returns):
     slot=i.ip_rel_memory_address
     symbol=unit.iat.get(slot,'') if isinstance(unit.iat,dict) else ''
     dll,_,fn=symbol.partition('!')
-    if dll in ('api-ms-win-crt-runtime-l1-1-0.dll','ucrtbase.dll') and fn in ('_initterm','_initterm_e'):
+    crt=dll in ('api-ms-win-crt-runtime-l1-1-0.dll','ucrtbase.dll')
+    once=dll=='msvcp140.dll' and fn=='?_Execute_once@std@@YAHAEAUonce_flag@1@P6AHPEAX1PEAPEAX@Z1@Z'
+    if once or (crt and fn in ('_initterm','_initterm_e','_execute_onexit_table','_cexit')):
         resume=i.next_ip if i.mnemonic==M.CALL else 0
         if resume:returns.add(resume)
         unit.imports.add(symbol)
         unit.indirect.add(i.ip)
-        return [f'g->imported=1;f->resume={resume}ULL;return {5 if fn=="_initterm_e" else 4};']
-    if dll=='kernel32.dll' and fn in HOST_SERVICES:
-        call=f'g->service && g->service(g,{HOST_SERVICES.index(fn)+1})'
-    elif fn in IMPORTS.get(dll,()) or (dll=='kernel32.dll' and fn=='InitializeSListHead'):
+        status=8 if once else {'_initterm':4,'_initterm_e':5,'_execute_onexit_table':6,'_cexit':7}[fn]
+        return [f'g->imported=1;f->resume={resume}ULL;return {status};']
+    if dll=='msvcp140.dll' and fn in EXCEPTION_SERVICES:
+        call=f'win_{EXCEPTION_SERVICES[fn]}(g)'
+    elif crt and fn in ('_initialize_onexit_table','_register_onexit_function','_crt_atexit',
+                       '_configure_narrow_argv','_initialize_narrow_environment'):
         call=f'win_{fn}(g)'
+    elif dll=='kernel32.dll' and fn in HOST_SERVICES:
+        call=f'g->service && g->service(g,{HOST_SERVICES.index(fn)+1})'
+    elif dll=='vcruntime140.dll' and fn=='__std_type_info_destroy_list':
+        call='win___std_type_info_destroy_list(g)'
+    elif dll in ('vcruntime140.dll','api-ms-win-crt-string-l1-1-0.dll') and fn=='strrchr':
+        call='win_strrchr(g)'
+    elif dll=='api-ms-win-crt-string-l1-1-0.dll' and fn in ('strncpy','strncat'):
+        call=f'guest_strn(g,{int(fn=="strncat")})'
+    elif dll=='api-ms-win-crt-heap-l1-1-0.dll' and fn in ('malloc','free'):
+        call=f'crt_heap(g,{int(fn=="free")})'
+    elif fn in IMPORTS.get(dll,()) or (dll=='kernel32.dll' and fn in (
+            'InitializeSListHead','IsProcessorFeaturePresent','DisableThreadLibraryCalls',
+            'GetModuleHandleExA','FreeLibrary','GetModuleFileNameA','SetErrorMode','LoadLibraryA')):
+        call=f'win_{fn}(g)'
+    elif getattr(unit,'trap_missing',False):
+        unit.missing.add(symbol)
+        return ['return 0;']
     else:raise Unsupported('unlinked import')
     unit.imports.add(symbol)
     lines=['g->imported=1;']
@@ -138,6 +165,7 @@ def move_lane(i):
 
 def scalar(i):
     m=i.mnemonic
+    if m==M.MFENCE:return ['__atomic_thread_fence(__ATOMIC_SEQ_CST);']
     if i.code in LANES:return lanes(i)
     if m in SHIFT:return shift(i)
     if i.code in SCALAR_VECTOR:return move_lane(i)
@@ -192,15 +220,28 @@ def compile_body(raw,name,base=0x1000,imports=None,*,regions=None,targets=None,r
         if trace is not None: trace[pc]=i.code
         if i.has_lock_prefix and not ((i.mnemonic==M.XCHG or i.mnemonic in LOCKED) and i.op0_kind==K.MEMORY):
             raise Unsupported("locked operation")
-        if i.has_segment_prefix:raise Unsupported("segment prefix")
+        if i.has_segment_prefix and not (module is not None and i.segment_prefix==R.GS
+                and i.code==Code.MOV_R64_RM64 and i.op1_kind==K.MEMORY
+                and i.memory_base==R.NONE and i.memory_index==R.NONE
+                and i.memory_displacement in (8,16,48,88,96)):
+            raise Unsupported("segment prefix")
         require(not i.is_invalid)
         nxt=i.next_ip
         require(used.isdisjoint(range(pc,nxt)))
         used.update(range(pc,nxt))
         m=i.mnemonic
         lines=[]
-        if m==M.RET:
-            require(i.len==1)
+        if i.has_segment_prefix:
+            lines=[f'U p=g->teb+{i.memory_displacement};if(!g->teb||p<g->teb||!valid(g,p,8))return 0;',
+                   f'{reg(i.op0_register)}=read_le(g,p,8);']
+        elif module is not None and m==M.CPUID:
+            lines=['g->imported=1;guest_cpuid(g);']
+        elif module is not None and (m in (M.INT3,M.XGETBV) or (m==M.INT and i.immediate8==0x29)):
+            blocks[pc]=['return 0;']
+            continue
+        elif m==M.RET:
+            # MPX is absent on the guest CPU. F2 C3 and F3 C3 are ordinary returns.
+            require(i.len==1 or (i.len==2 and i.op_count==0 and (i.has_repne_prefix or i.has_rep_prefix)))
             lines=['goto leave;'] if module is None else ['return 1;']
         elif module is not None and m in (M.CALL,M.JMP) and i.is_ip_rel_memory_operand and i.ip_rel_memory_address in module.iat:
             lines=module_import(module,i,returns)
@@ -263,9 +304,9 @@ def compile_body(raw,name,base=0x1000,imports=None,*,regions=None,targets=None,r
             lines.insert(0,'no_of=1;' if i.rflags_undefined & RflagsBits.OF else 'no_of=0;')
         zs=RflagsBits.ZF|RflagsBits.SF
         if i.rflags_modified & zs:
-            require(i.rflags_modified & zs==zs)
-            lines.insert(0,'no_zs=1;' if i.rflags_undefined & zs else 'no_zs=0;')
-        if i.rflags_read & zs:lines.insert(0,'if(no_zs)return 0;')
+            modified=i.rflags_modified & zs
+            lines.insert(0,f'no_zs=(no_zs&~{modified}u)|{i.rflags_undefined & zs}u;')
+        if i.rflags_read & zs:lines.insert(0,f'if(no_zs&{i.rflags_read & zs}u)return 0;')
         blocks[pc]=lines
     if module is not None:
         return module.emit(name,entry,blocks,returns)

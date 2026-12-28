@@ -98,6 +98,14 @@ def atomic_memory(i):
 
 def integer(i,cmov,setcc):
     m=i.mnemonic
+    if m in (M.BT,M.BTS,M.BTR,M.BTC):
+        require(i.op0_kind==K.REGISTER)
+        w,read,put=operand(i.op0_register)
+        idx=operand(i.op1_register)[1] if i.op1_kind==K.REGISTER else str(i.immediate8)
+        mask={M.BTS:'a|bit',M.BTR:'a&~bit',M.BTC:'a^bit'}
+        out=[f'U a={read},bit=1ULL<<(({idx})&{w*8-1});g->c=(a&bit)!=0;']
+        if m!=M.BT:out.append(put(mask[m]))
+        return out
     if i.has_lock_prefix and m in LOCKED:return atomic_memory(i)
     if m==M.XCHG:
         if i.op0_kind==K.MEMORY:

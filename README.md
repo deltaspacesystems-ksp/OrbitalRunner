@@ -1,6 +1,6 @@
 # Orbital Runner
 
-Orbital Runner 0.8.3 zawiera launcher Steam i testy rekompilacji x86-64 do ARM64. **Aplikacja nie uruchamia jeszcze Astroneera.** IPA zawiera wyłącznie własne przykłady testowe, bez plików gry i bez ich translacji. Przykłady nie używają JIT ani interpretera.
+Orbital Runner 0.8.4 zawiera launcher Steam i testy rekompilacji x86-64 do ARM64. **Aplikacja nie uruchamia jeszcze Astroneera.** IPA zawiera wyłącznie własne przykłady testowe, bez plików gry i bez ich translacji. Przykłady nie używają JIT ani interpretera.
 
 ## Co sprawdza aplikacja
 

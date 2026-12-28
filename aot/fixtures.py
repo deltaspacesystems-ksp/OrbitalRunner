@@ -119,6 +119,9 @@ int memory_test(void){
     print(fixture())
     import services
     services.emit()
+    from pathlib import Path
+    print(Path(__file__).with_name('loader.h').read_text())
+    print(Path(__file__).with_name('loader_checks.c').read_text())
     import graphics
     graphics.emit()
 

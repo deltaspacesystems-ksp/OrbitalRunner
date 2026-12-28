@@ -4,6 +4,10 @@ import struct,json
 from blocks import compile_body, HEADER
 
 def cases():
+    for prefix in ('','48'):
+        for op in ('a3','ab','b3','bb'):
+            for idx in (0,31,32,63,255):
+                yield bytes.fromhex('48b80100000000000080 b9')+struct.pack('<I',idx)+bytes.fromhex('39c0 '+prefix+'0f'+op+'c8 0f94c2 c3')
     for prefix in ('','66','48'):
         for code in ('0fc111','0fb111','ff01','ff09','0111','2911','0911','2111','3111','8309ff'):
             for val in (0x7fffffffffffffff,0x8000000080000000,0xffffffffffffffff):

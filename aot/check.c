@@ -10,6 +10,7 @@ int main(void){
     if (!udp_test()) return 9;
     if (!register_test()) return 10;
     if (!graph_test()) return 11;
+    if (!loader_test()) return 12;
     return 0;
 }
 

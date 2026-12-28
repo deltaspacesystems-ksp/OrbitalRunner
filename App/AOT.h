@@ -16,3 +16,4 @@ int graphics_test(void);
 int udp_test(void);
 int register_test(void);
 int graph_test(void);
+int loader_test(void);

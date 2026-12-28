@@ -40,7 +40,7 @@ struct Dashboard: View {
                     Text(runtimeResult)
                     Text("Testy na własnych przykładach. Bez JIT i interpretera.").font(.footnote)
                 }
-                Section("Wersja 0.8.3") {
+                Section("Wersja 0.8.4") {
                     Text("Steam i testy AOT. Gra i rozgrywka sieciowa nie są jeszcze dostępne.")
                 }
             }
@@ -50,7 +50,8 @@ struct Dashboard: View {
                     let heap = heap_test() == 1 ? "Alokacja pamięci • OK" : "Alokacja pamięci • błąd"
                     let threads = thread_test() == 1 ? "Wątki i TLS • OK" : "Wątki i TLS • błąd"
                     let udp = udp_test() == 1 ? "UDP • test lokalny OK" : "UDP • błąd testu lokalnego"
-                    return [heap,threads,udp].joined(separator: "\n")
+                    let loader = loader_test() == 1 ? "Start i zamknięcie DLL • OK" : "Test DLL • błąd"
+                    return [loader,heap,threads,udp].joined(separator: "\n")
                 }.value
                 do {
                     preview = try await Task.detached {
@@ -62,9 +63,10 @@ struct Dashboard: View {
                 #if targetEnvironment(simulator)
                 if ProcessInfo.processInfo.arguments.contains("--smoke-test") {
                     let tests = [orbital_test(), register_test(), graph_test(), flow_test(), vector_test(),
-                                 memory_test(), dispatch_test(), heap_test(), thread_test(), udp_test(), graphics_test()]
+                                 memory_test(), dispatch_test(), heap_test(), thread_test(), udp_test(), graphics_test(), loader_test()]
                     let report = ["cpu": tests.allSatisfy { $0 == 1 } ? "pass" : "fail",
                                   "gpu": preview == nil ? metal : "pass",
+                                  "dll": tests.last == 1 ? "pass" : "fail",
                                   "system": UIDevice.current.systemVersion]
                     try? JSONEncoder().encode(report).write(to: URL.documentsDirectory.appendingPathComponent("smoke.json"), options: .atomic)
                 }
