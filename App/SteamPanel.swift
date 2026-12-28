@@ -93,7 +93,10 @@ struct SteamPanel: View {
     @StateObject private var store = OrbitStore()
     var body: some View {
         Section("Astroneer • Steam 361420") {
-            if let build=store.build { LabeledContent("Wersja lokalna",value:String(build)) }
+            if let build=store.build {
+                LabeledContent("Wersja lokalna",value:String(build))
+                Button("Sprawdź możliwość uruchomienia",systemImage:"cpu") { store.note = inspect(store.root) }.disabled(store.busy)
+            }
             if let name=account.accountName {
                 LabeledContent("Steam",value:name)
                 if store.busy {

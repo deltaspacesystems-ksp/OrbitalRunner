@@ -7,7 +7,7 @@ with open('Payload/OrbitalRunner.app/Info.plist','wb') as f:
     plistlib.dump(dict(CFBundleIdentifier='dev.deltaspacesystems.orbitalrunner',
         CFBundleName='OrbitalRunner', CFBundleDisplayName='Orbital Runner',
         CFBundleExecutable='OrbitalRunner', CFBundlePackageType='APPL',
-        CFBundleInfoDictionaryVersion='6.0',CFBundleVersion='7',CFBundleShortVersionString='0.6',NSSupportsLiveActivities=True,
+        CFBundleInfoDictionaryVersion='6.0',CFBundleVersion='8',CFBundleShortVersionString='0.7',NSSupportsLiveActivities=True,
         MinimumOSVersion='17.0',UIDeviceFamily=[1],LSRequiresIPhoneOS=True,
         UIFileSharingEnabled=True,LSSupportsOpeningDocumentsInPlace=True,
         UILaunchScreen={},UISupportedInterfaceOrientations=['UIInterfaceOrientationPortrait']),f)
@@ -41,3 +41,5 @@ unzip -t OrbitalRunner.ipa
 
 
 
+
+source widget.sh

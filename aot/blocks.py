@@ -14,6 +14,7 @@ IMPORTS = {
 EXTRA = ('GetProcessHeap','HeapAlloc','HeapFree','VirtualAlloc','VirtualFree',
          'GetCurrentThreadId','CreateThread','CloseHandle','WaitForSingleObject',
          'WaitForSingleObjectEx','TlsAlloc','TlsFree','TlsGetValue','TlsSetValue')
+UDP=('socket','closesocket','bind','sendto','recvfrom','WSAGetLastError')
 GRAPHICS = {3:'CreateBuffer',12:'DrawIndexed',13:'Draw',18:'IASetVertexBuffers',
             19:'IASetIndexBuffer',24:'IASetPrimitiveTopology',44:'RSSetViewports',50:'ClearRenderTargetView'}
 COND = {M.JE:'z', M.JNE:'!z', M.JB:'c', M.JAE:'!c', M.JBE:'c||z',
@@ -156,6 +157,7 @@ def compile_body(raw,name,base=0x1000,imports=None,*,regions=None,targets=None,r
             dll,fn=imports[i.ip_rel_memory_address]
             allowed=IMPORTS.get(dll.lower(),())
             if runtime and dll.lower()=='kernel32.dll': allowed+=EXTRA
+            if runtime and dll.lower()=='ws2_32.dll':allowed+=UDP
             if graphics and dll.lower()=='d3d11.dll':allowed+=('D3D11CreateDevice',)
             if graphics and dll=='internal.com':allowed+=tuple(GRAPHICS.values())
             require(fn in allowed)

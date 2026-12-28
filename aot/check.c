@@ -7,6 +7,7 @@ int main(void){
     if (!heap_test()) return 6;
     for(int i=0;i<32;i++) if (!thread_test()) return 7;
     if (!graphics_test()) return 8;
+    if (!udp_test()) return 9;
     return 0;
 }
 

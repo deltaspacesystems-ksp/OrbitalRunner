@@ -15,6 +15,7 @@ typedef struct {
     U tls[16];
     W generation[16];
     void *graphics;
+    struct Datagram *net;
 } Guest;
 
 static int valid(Guest *g,U p,U n) {

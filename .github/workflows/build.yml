@@ -36,6 +36,6 @@ jobs:
       - uses: actions/upload-artifact@v6
         with:
           name: OrbitalRunner-iOS
-          path: OrbitalRunner.ipa
+          path: OrbitalRunner*.ipa
           if-no-files-found: error
           retention-days: 14

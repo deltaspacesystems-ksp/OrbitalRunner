@@ -13,3 +13,4 @@ unsigned int or_param(void *,unsigned int);
 float or_value(void *,unsigned int);
 int or_draw(void *,unsigned int,unsigned int *);
 int graphics_test(void);
+int udp_test(void);

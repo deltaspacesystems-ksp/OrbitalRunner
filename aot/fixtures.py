@@ -108,3 +108,11 @@ int memory_test(void){
     services.emit()
     import graphics
     graphics.emit()
+
+    from blocks import UDP
+    from pathlib import Path
+    print(Path(__file__).with_name('udp.h').read_text())
+    for fn in UDP:
+        print(compile_body(bytes.fromhex('ff15fa0f0000c3'),'udp_'+fn,
+                           imports={0x2000:('ws2_32.dll',fn)},runtime=True))
+    print(Path(__file__).with_name('udp_test.c').read_text())

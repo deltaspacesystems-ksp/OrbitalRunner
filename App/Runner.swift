@@ -38,8 +38,8 @@ struct Dashboard: View {
                     Text(runtimeResult)
                     Text("Testy na własnych przykładach. Bez JIT i interpretera.").font(.footnote)
                 }
-                Section("Wersja 0.6") {
-                    Text("Test sprzętu i plików. Ta kompilacja nie uruchamia jeszcze aplikacji Windows.")
+                Section("Wersja 0.7") {
+                    Text("Steam i testy AOT. Gra i rozgrywka sieciowa nie są jeszcze dostępne.")
                 }
             }
             .navigationTitle("Orbital Runner")
@@ -47,7 +47,8 @@ struct Dashboard: View {
                 runtimeResult = await Task.detached {
                     let heap = heap_test() == 1 ? "Alokacja pamięci • OK" : "Alokacja pamięci • błąd"
                     let threads = thread_test() == 1 ? "Wątki i TLS • OK" : "Wątki i TLS • błąd"
-                    return heap + "\n" + threads
+                    let udp = udp_test() == 1 ? "UDP • test lokalny OK" : "UDP • błąd testu lokalnego"
+                    return [heap,threads,udp].joined(separator: "\n")
                 }.value
                 do {
                     preview = try await Task.detached {
@@ -81,11 +82,28 @@ func inspect(_ root: URL) -> String {
         var offset = 0
         for index in 0..<4 { offset |= Int(bytes[60 + index]) << (index * 8) }
         guard bytes.dropFirst(offset).starts(with: [80,69,0,0,100,134]) else { return "Brak nagłówka PE x86-64." }
+        guard offset+264<=bytes.count else { return "Ucięty nagłówek PE." }
+        func word(_ at: Int) -> Int { Int(bytes[at]) | (Int(bytes[at+1]) << 8) }
+        func dword(_ at: Int) -> Int { word(at) | (word(at+2)<<16) }
+        let count = word(offset+6)
+        let first = offset+24+word(offset+20)
+        let entry = dword(offset+40)
+        guard word(offset+24)==0x20b, count>0, first+40*count<=bytes.count else { return "Niepoprawna tabela sekcji PE32+." }
+        var section = ""
+        for n in 0..<count {
+            let at = first+40*n
+            let start = dword(at+12)
+            if entry>=start && entry<start+dword(at+8) && dword(at+36)&0x20000000 != 0 {
+                section = String(decoding: bytes[at..<(at+8)].prefix { $0 != 0 },as: UTF8.self)
+                break
+            }
+        }
+        guard !section.isEmpty else { return "Brak wykonywalnej sekcji startowej." }
         let size = try pak.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
         guard size > 0 else { return "Pusty pakiet danych." }
         let steam = root.appendingPathComponent("Engine/Binaries/ThirdParty/Steamworks/Steamv151/Win64/steam_api64.dll")
-        let api = FileManager.default.isReadableFile(atPath: steam.path) ? "Steam API • OK" : "Brak Steam API v151"
-        return "\(api)\nEXE • PE x86-64\nPAK • \(size) B\n" + (size == 2911212383 ? "Rozmiar zgodny z kompilacją 27271880." : "Rozmiar inny niż w kompilacji 27271880.")
+        let api = FileManager.default.isReadableFile(atPath: steam.path) ? "Steam API • plik obecny" : "Brak Steam API v151"
+        return "\(api)\nPE x86-64 • \(count) sekcji\nPAK • \(size) B\nStart • \(section) • RVA 0x" + String(entry,radix:16) + "\nBrak skompilowanej ścieżki AOT dla punktu wejścia. Gra nie została uruchomiona."
     } catch { return "Sprawdź folder Astro i dostęp do plików.\n" + error.localizedDescription }
 }
 
