@@ -14,6 +14,8 @@ IMPORTS = {
 EXTRA = ('GetProcessHeap','HeapAlloc','HeapFree','VirtualAlloc','VirtualFree',
          'GetCurrentThreadId','CreateThread','CloseHandle','WaitForSingleObject',
          'WaitForSingleObjectEx','TlsAlloc','TlsFree','TlsGetValue','TlsSetValue')
+GRAPHICS = {3:'CreateBuffer',12:'DrawIndexed',13:'Draw',18:'IASetVertexBuffers',
+            19:'IASetIndexBuffer',24:'IASetPrimitiveTopology',44:'RSSetViewports',50:'ClearRenderTargetView'}
 COND = {M.JE:'z', M.JNE:'!z', M.JB:'c', M.JAE:'!c', M.JBE:'c||z',
         M.JA:'!c&&!z', M.JL:'s!=o', M.JGE:'s==o', M.JG:'!z&&s==o',
         M.JLE:'z||s!=o', M.JS:'s', M.JNS:'!s', M.JO:'o', M.JNO:'!o'}
@@ -122,7 +124,7 @@ def scalar(i):
     if m not in (M.CMP,M.TEST): out.append(f'{d}=v;')
     return out
 
-def compile_body(raw,name,base=0x1000,imports=None,*,regions=None,targets=None,runtime=False):
+def compile_body(raw,name,base=0x1000,imports=None,*,regions=None,targets=None,runtime=False,graphics=False):
     """Compile a closed region. Any unrecognised reachable edge rejects the region."""
     # Branch tables are per instruction address, never host function pointers.
     parts=dict(regions or {})
@@ -154,6 +156,8 @@ def compile_body(raw,name,base=0x1000,imports=None,*,regions=None,targets=None,r
             dll,fn=imports[i.ip_rel_memory_address]
             allowed=IMPORTS.get(dll.lower(),())
             if runtime and dll.lower()=='kernel32.dll': allowed+=EXTRA
+            if graphics and dll.lower()=='d3d11.dll':allowed+=('D3D11CreateDevice',)
+            if graphics and dll=='internal.com':allowed+=tuple(GRAPHICS.values())
             require(fn in allowed)
             lines=[f'if(!win_{fn}(g))return 0;']
             lines.append('goto leave;' if m==M.JMP else f'goto L{nxt};')

@@ -106,3 +106,5 @@ int memory_test(void){
 
     import services
     services.emit()
+    import graphics
+    graphics.emit()

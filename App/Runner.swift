@@ -11,14 +11,18 @@ struct Dashboard: View {
     @State private var runtimeResult = "Testowanie obsługi Windows…"
     @State private var picking = false
     @State private var result = "Wybierz folder ASTRONEER z instalacji Steam."
+    @State private var preview: CGImage?
     @State private var metal = "Trwa test…"
     var body: some View {
         NavigationStack {
             List {
+                Section("Direct3D 11 → Metal") {
+                    if let preview { Image(decorative: preview, scale: 1).resizable().aspectRatio(contentMode: .fit) }
+                    Text(metal)
+                }
                 Section("Urządzenie") {
                     LabeledContent("iOS", value: UIDevice.current.systemVersion)
                     LabeledContent("RAM", value: String(format: "%.1f GiB", Double(ProcessInfo.processInfo.physicalMemory)/1073741824))
-                    Text(metal)
                 }
                 Section("Astroneer  •  Steam 361420") {
                     Button("Sprawdź folder gry", systemImage: "folder") { picking = true }
@@ -33,7 +37,7 @@ struct Dashboard: View {
                     Text(runtimeResult)
                     Text("Testy na własnych przykładach. Bez JIT i interpretera.").font(.footnote)
                 }
-                Section("Wersja 0.4") {
+                Section("Wersja 0.5") {
                     Text("Test sprzętu i plików. Ta kompilacja nie uruchamia jeszcze aplikacji Windows.")
                 }
             }
@@ -44,20 +48,13 @@ struct Dashboard: View {
                     let threads = thread_test() == 1 ? "Wątki i TLS • OK" : "Wątki i TLS • błąd"
                     return heap + "\n" + threads
                 }.value
-                metal = await Task.detached { () -> String in
-                    guard let gpu = MTLCreateSystemDefaultDevice(), let queue = gpu.makeCommandQueue(),
-                          let buf = gpu.makeBuffer(length: 256, options: .storageModeShared),
-                          let cmd = queue.makeCommandBuffer(), let blit = cmd.makeBlitCommandEncoder()
-                    else { return "Metal • błąd inicjalizacji" }
-                    blit.fill(buffer: buf, range: 0..<256, value: 42)
-                    blit.endEncoding()
-                    await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
-                        cmd.addCompletedHandler { _ in done.resume() }
-                        cmd.commit()
-                    }
-                    let ok = cmd.status == .completed && buf.contents().load(as: UInt8.self) == 42
-                    return gpu.name + (ok ? " • test Metal OK" : " • błąd Metal")
-                }.value
+                do {
+                    preview = try await Task.detached {
+                        guard let url = Bundle.main.url(forResource: "Probe", withExtension: "metallib") else { throw RenderFailure.shaders }
+                        return try Probe.render(library: url)
+                    }.value
+                    metal = "Draw i DrawIndexed • piksele zgodne"
+                } catch { metal = "Błąd testu GPU • " + String(describing: error) }
             }
             .fileImporter(isPresented: $picking, allowedContentTypes: [.folder]) { picked in
                 do {
