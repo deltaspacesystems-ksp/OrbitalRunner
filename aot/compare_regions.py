@@ -1,16 +1,20 @@
 """Compare translated EXE blocks with x86 in isolated host emulators."""
-import json, struct, random
+import json, struct, random, sys
 from pathlib import Path
 import lief, unicorn as u
 from unicorn import x86_const as X, arm64_const as A
 
 out=Path('.local')
-obj=lief.parse(str(out/'blocks.o'))
+indirect='--indirect' in sys.argv
+linked=indirect or '--linked' in sys.argv
+stem='indirect' if indirect else 'linked' if linked else 'blocks'
+prefix='link' if linked else 'block'
+obj=lief.parse(str(out/(stem+'.o')))
 section=obj.get_section('__text')
 assert all(rel.symbol.name=='_win_memmove' for rel in section.relocations)
 symbols={s.name:s.value for s in obj.symbols}
-blocks=json.loads((out/'regions.txt').read_text())
-bodies=(out/'blocks.c').read_text().split('int block')[1:]
+blocks=json.loads((out/(stem+'.json' if linked else 'regions.txt')).read_text())
+bodies=(out/(stem+'.c')).read_text().split('int '+prefix)[1:]
 assert len(bodies)==len(blocks)
 arm,mem,state,stop=0x100000,0x500000,0x700000,0x780000
 a=u.Uc(u.UC_ARCH_ARM64,u.UC_MODE_ARM)
@@ -33,6 +37,7 @@ def visit(cpu,addr,n,_):
             finished=True
             cpu.emu_stop()
         else:depth-=1
+    elif indirect and addr==entry and call:depth+=1
     elif n==5 and cpu.mem_read(addr,1)==b'\xe8':
         depth+=1
 x.hook_add(u.UC_HOOK_CODE,visit)
@@ -41,11 +46,22 @@ for (rva,raw),body in zip(blocks.items(),bodies):
     if 'win_' in body:
         imports+=1
         continue
-    entry=image+int(rva)
-    code=bytes.fromhex(raw)
-    x.mem_write(entry,code)
+    if linked:
+        entry=int(rva)
+        if indirect:idx,is_mem,disp,call,raw=raw
+        for pc,code in raw.items(): x.mem_write(int(pc),bytes.fromhex(code))
+    else:
+        entry=image+int(rva)
+        x.mem_write(entry,bytes.fromhex(raw))
     inputs=[mem+0x2000+rng.randrange(-128,128) for _ in regs]
     inputs[4]=mem+0x2000
+    if indirect:
+        target=0x147f00000
+        if is_mem:
+            seed=bytearray(size)
+            struct.pack_into('<Q',seed,inputs[idx]-mem+disp,target)
+            ref=bytes(seed)
+        else: inputs[idx]=target
     for reg,val in zip(regs,inputs):x.reg_write(reg,val)
     x.reg_write(X.UC_X86_REG_EFLAGS,2)
     if 'g->v[' in body:
@@ -57,14 +73,14 @@ for (rva,raw),body in zip(blocks.items(),bodies):
     a.reg_write(A.UC_ARM64_REG_X0,state)
     a.reg_write(A.UC_ARM64_REG_LR,stop)
     a.reg_write(A.UC_ARM64_REG_SP,stop-16)
-    a.emu_start(arm+symbols['_block'+rva],stop,count=50000)
+    a.emu_start(arm+symbols['_'+prefix+rva],stop,count=50000)
     assert a.reg_read(A.UC_ARM64_REG_PC)==stop
     if not a.reg_read(A.UC_ARM64_REG_X0):
         skipped+=1
         continue
     depth=0
     finished=False
-    x.emu_start(entry,entry+len(code),count=1001)
+    x.emu_start(entry,stop,count=1001)
     assert finished, rva
     assert a.mem_read(state,128)==struct.pack('<16Q',*(x.reg_read(r) for r in regs)),('regs',rva)
     assert a.mem_read(mem,size)==x.mem_read(mem,size),('memory',rva)

@@ -1,6 +1,6 @@
 """Search short PE ranges for complete static links. Never execute Windows imports."""
 from collections import Counter
-import pathlib,struct,sys,pefile
+import json,pathlib,struct,sys,pefile
 from iced_x86 import Decoder, Mnemonic as M, OpKind as K
 from blocks import IMPORTS,EXTRA,compile_body,Unsupported,HEADER
 
@@ -16,10 +16,11 @@ image=p.get_memory_mapped_image()
 parts={base+a:image[a:b] for a,b,_ in struct.iter_unpack('<III',p.get_data(d.VirtualAddress,d.Size))
        if 0<b-a<=512}
 stats=Counter()
+records={}
 out=pathlib.Path('.local')
 out.mkdir(exist_ok=True)
 with (out/'linked.c').open('w') as f:
-    f.write(HEADER)
+    f.write(HEADER.replace('static U read_le','static __attribute__((always_inline)) U read_le'))
     for entry,raw in parts.items():
         edges=set()
         api=False
@@ -42,4 +43,6 @@ with (out/'linked.c').open('w') as f:
         if 'win_' not in body:
             stats['freestanding']+=1
             f.write(body)
+            records[entry]={e:parts[e].hex() for e in [entry,*edges]}
+(out/'linked.json').write_text(json.dumps(records))
 print(stats)
