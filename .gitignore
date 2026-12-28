@@ -5,3 +5,7 @@ Payload/
 *.pak
 *.dll
 *.sav
+
+.local/
+__pycache__/
+*.o
