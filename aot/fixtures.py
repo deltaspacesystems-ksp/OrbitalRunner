@@ -4,6 +4,12 @@ from blocks import HEADER, compile_body, Unsupported
 from lift import translate, HEADER as LEAF
 
 cases = {
+    'lanes':'f30f1001 f20f1102 c3',
+    'rotate':'48d1c0 48c1f802 4899 c3',
+    'undefined_of':'48c1e002 7001 c3 c3',
+    'partial':'b480 0fbfc8 0fbe d4 66ffc0 0f95c3 c3',
+    'relative':'488d05f90f0000 486308 c3',
+    'mem_flags':'800101 803900 0f94c0 0f45d3 c3',
     'sum_double':'31c0 85c9 7407 01c8 83e901 75f9 e801000000 c3 01c0 c3',
     'signed_less':'31c0 39d1 7c01 c3 b801000000 c3',
     'unsigned_less':'31c0 39d1 7201 c3 b801000000 c3',
@@ -21,6 +27,9 @@ def emit():
     print(HEADER)
     for name,raw in cases.items():
         print(compile_body(bytes.fromhex(raw),name))
+    # Two routines in one section, with a call backwards and a forward tail jump.
+    section=bytes.fromhex('b815000000 c3 cccc e8f3ffffff eb01 cc 01c0 c3')
+    print(compile_body(section,'cross_section',0x4000,entry=0x4008))
     from blocks import IMPORTS
     for dll,functions in IMPORTS.items():
         for fn in functions:
@@ -116,3 +125,32 @@ int memory_test(void){
         print(compile_body(bytes.fromhex('ff15fa0f0000c3'),'udp_'+fn,
                            imports={0x2000:('ws2_32.dll',fn)},runtime=True))
     print(Path(__file__).with_name('udp_test.c').read_text())
+
+    print(r'''
+int register_test(void){
+    B m[32]={255};
+    B image[4]={0,0,0,128};
+    Guest g={.base=0x3000,.mem=m,.size=32,.image=image,.imageBase=0x2000,.imageSize=4,.budget=500};
+    g.r[0]=0x1234ffffULL;g.r[3]=0x123400;g.c=1;
+    if(!partial(&g)||g.r[0]!=0x12348100ULL||g.r[2]!=0xffffff80ULL||g.r[3]!=0x123401||!g.c)return 0;
+    if(!relative(&g)||g.r[0]!=0x2000||g.r[1]!=0xffffffff80000000ULL)return 0;
+    g.r[1]=0x3000;g.r[2]=0xffff000000000022ULL;
+    if(!mem_flags(&g)||m[0]!=0||g.r[0]!=0x2001||g.r[2]!=34||!g.z)return 0;
+    return mem_flags(&g)&&m[0]==1&&g.r[0]==0x2000&&g.r[2]==g.r[3]&&!g.z;
+}
+''')
+
+    print(r'''
+int graph_test(void){
+    B m[128]={0};
+    Guest g={.base=0x1000,.size=sizeof m,.mem=m,.budget=500};
+    g.r[4]=0x1070;
+    if(!cross_section(&g)||g.r[0]!=42||g.r[4]!=0x1070)return 0;
+    g.r[0]=0xc000000000000000ULL;
+    if(!rotate(&g)||g.r[0]!=0xe000000000000000ULL||g.r[2]!=~0ULL)return 0;
+    g.r[1]=0x1000;g.r[2]=0x1010;m[0]=37;m[20]=55;
+    g.v[0][0]=(V){9,9,9,9};g.v[0][1]=(V){12,1,1,1};
+    if(!lanes(&g)||m[16]!=37||m[20]||g.v[0][0][2]||g.v[0][1][0]!=12)return 0;
+    return !undefined_of(&g);
+}
+''')

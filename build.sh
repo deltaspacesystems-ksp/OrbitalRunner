@@ -7,12 +7,16 @@ with open('Payload/OrbitalRunner.app/Info.plist','wb') as f:
     plistlib.dump(dict(CFBundleIdentifier='dev.deltaspacesystems.orbitalrunner',
         CFBundleName='OrbitalRunner', CFBundleDisplayName='Orbital Runner',
         CFBundleExecutable='OrbitalRunner', CFBundlePackageType='APPL',
-        CFBundleInfoDictionaryVersion='6.0',CFBundleVersion='8',CFBundleShortVersionString='0.7',NSSupportsLiveActivities=True,
+        CFBundleInfoDictionaryVersion='6.0',CFBundleVersion='9',CFBundleShortVersionString='0.8',NSSupportsLiveActivities=True,
         MinimumOSVersion='17.0',UIDeviceFamily=[1],LSRequiresIPhoneOS=True,
         UIFileSharingEnabled=True,LSSupportsOpeningDocumentsInPlace=True,
         UILaunchScreen={},UISupportedInterfaceOrientations=['UIInterfaceOrientationPortrait']),f)
 PY
 work=$(mktemp -d)
+if [[ "${SIMULATOR:-0}" == 1 ]]; then
+  source simulator.sh
+  exit 0
+fi
 cp fixture.c "$work/fixture.c"
 cp aot/check.c "$work/check.c"
 xcrun clang -include App/AOT.h -O2 -ffp-contract=off "$work/fixture.c" "$work/check.c" -o "$work/check"

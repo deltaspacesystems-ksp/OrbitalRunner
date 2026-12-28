@@ -1,17 +1,31 @@
 """Compare translated EXE blocks with x86 in isolated host emulators."""
 import json, struct, random, sys
 from pathlib import Path
+from iced_x86 import Decoder, RflagsBits
 import lief, unicorn as u
 from unicorn import x86_const as X, arm64_const as A
 
 out=Path('.local')
+profile='--profile' in sys.argv
+if profile:out=out/sys.argv[sys.argv.index('--profile')+1]
 indirect='--indirect' in sys.argv
 linked=indirect or '--linked' in sys.argv
 stem='indirect' if indirect else 'linked' if linked else 'blocks'
 prefix='link' if linked else 'block'
 obj=lief.parse(str(out/(stem+'.o')))
 section=obj.get_section('__text')
-assert all(rel.symbol.name=='_win_memmove' for rel in section.relocations)
+# Resolve only local branch relocations inside this object's text section.
+# No external functions or system libraries are called by the emulators.
+text=bytearray(section.content)
+for rel in section.relocations:
+    if rel.type.name!='BRANCH26' or not rel.has_symbol or rel.symbol.numberof_sections!=1:
+        raise ValueError(f'Unsupported relocation: {rel}')
+    at=rel.address-section.offset
+    to=rel.symbol.value-section.virtual_address
+    assert 0<=at<=len(text)-4 and 0<=to<len(text) and at%4==to%4==0
+    insn,=struct.unpack_from('<I',text,at)
+    assert insn in (0x94000000,0x14000000) and -(1<<27)<=to-at<(1<<27)
+    struct.pack_into('<I',text,at,insn|(((to-at)//4)&0x3ffffff))
 symbols={s.name:s.value for s in obj.symbols}
 blocks=json.loads((out/(stem+'.json' if linked else 'regions.txt')).read_text())
 bodies=(out/(stem+'.c')).read_text().split('int '+prefix)[1:]
@@ -20,18 +34,32 @@ arm,mem,state,stop=0x100000,0x500000,0x700000,0x780000
 a=u.Uc(u.UC_ARCH_ARM64,u.UC_MODE_ARM)
 x=u.Uc(u.UC_ARCH_X86,u.UC_MODE_64)
 a.mem_map(arm,0x400000)
-a.mem_write(arm,bytes(section.content))
+a.mem_write(arm,bytes(text))
 a.mem_map(state,0x100000)
 size=0x4000
 for cpu in (a,x):cpu.mem_map(mem,size)
 image=0x140000000
-x.mem_map(image,0x8000000)
+image_size=0
+if profile:
+    image=json.loads((out/'profile.json').read_text())['base']
+    raw_image=(out/'image.bin').read_bytes()
+    image_size=len(raw_image)
+    for cpu in (x,a):
+        cpu.mem_map(image,(image_size+4095)&~4095)
+        cpu.mem_write(image,raw_image)
+        cpu.mem_protect(image,(image_size+4095)&~4095,u.UC_PROT_READ|u.UC_PROT_EXEC)
+else:
+    x.mem_map(image,0x8000000)
 regs=[getattr(X,'UC_X86_REG_R'+s) for s in 'AX CX DX BX SP BP SI DI 8 9 10 11 12 13 14 15'.split()]
 rng=random.Random(137)
 ref=rng.randbytes(size)
 vec=bytes(512)
 def visit(cpu,addr,n,_):
-    global depth,finished
+    global depth,finished,undefined_of
+    if watch_flags:
+        op=Decoder(64,bytes(cpu.mem_read(addr,n))).decode()
+        if op.rflags_modified & RflagsBits.OF:
+            undefined_of=bool(op.rflags_undefined & RflagsBits.OF)
     if n==1 and cpu.mem_read(addr,1)==b'\xc3':
         if not depth:
             finished=True
@@ -52,7 +80,7 @@ for (rva,raw),body in zip(blocks.items(),bodies):
         for pc,code in raw.items(): x.mem_write(int(pc),bytes.fromhex(code))
     else:
         entry=image+int(rva)
-        x.mem_write(entry,bytes.fromhex(raw))
+        if not profile:x.mem_write(entry,bytes.fromhex(raw))
     inputs=[mem+0x2000+rng.randrange(-128,128) for _ in regs]
     inputs[4]=mem+0x2000
     if indirect:
@@ -69,7 +97,7 @@ for (rva,raw),body in zip(blocks.items(),bodies):
         for j in range(16):
             x.reg_write(X.UC_X86_REG_YMM0+j,int.from_bytes(vec[j*32:j*32+32],'little'))
     for cpu in (x,a):cpu.mem_write(mem,ref)
-    a.mem_write(state,struct.pack('<16Q',*inputs)+vec+struct.pack('<3Q5I4xQ',mem,size,1000,0,0,0,0,0,mem))
+    a.mem_write(state,struct.pack('<16Q',*inputs)+vec+struct.pack('<3Q5I4x4Q',mem,size,1000,0,0,0,0,0,mem,image if profile else 0,image,image_size))
     a.reg_write(A.UC_ARM64_REG_X0,state)
     a.reg_write(A.UC_ARM64_REG_LR,stop)
     a.reg_write(A.UC_ARM64_REG_SP,stop-16)
@@ -78,6 +106,8 @@ for (rva,raw),body in zip(blocks.items(),bodies):
     if not a.reg_read(A.UC_ARM64_REG_X0):
         skipped+=1
         continue
+    watch_flags="no_of=1;" in body
+    undefined_of=False
     depth=0
     finished=False
     x.emu_start(entry,stop,count=1001)
@@ -85,7 +115,10 @@ for (rva,raw),body in zip(blocks.items(),bodies):
     assert a.mem_read(state,128)==struct.pack('<16Q',*(x.reg_read(r) for r in regs)),('regs',rva)
     assert a.mem_read(mem,size)==x.mem_read(mem,size),('memory',rva)
     flags=x.reg_read(X.UC_X86_REG_EFLAGS)
-    assert struct.unpack('<4I',a.mem_read(state+640+24,16))==tuple((flags>>k)&1 for k in (6,7,0,11)),('flags',rva)
+    got=struct.unpack('<4I',a.mem_read(state+640+24,16))
+    want=tuple((flags>>k)&1 for k in (6,7,0,11))
+    compare=3 if undefined_of else 4
+    assert got[:compare]==want[:compare],('flags',rva,got,want)
     if 'g->v[' in body:
         for j in range(16):
             assert x.reg_read(X.UC_X86_REG_YMM0+j)==int.from_bytes(a.mem_read(state+128+j*32,32),'little'),('vector',rva)

@@ -1,0 +1,109 @@
+"""Integer lowering with x86 subregister semantics and explicit flag widths."""
+from iced_x86 import Mnemonic as M, OpKind as K, Register as R, RegisterExt as RE, MemorySizeExt
+from lift import require, OPS, IMM, address
+
+TYPES={1:'B',2:'unsigned short',4:'W',8:'U'}
+UNARY={M.INC,M.DEC,M.NEG,M.NOT}
+IMMEDIATES=IMM+(K.IMMEDIATE8,K.IMMEDIATE16,K.IMMEDIATE8TO16)
+def operand(r):
+    require(RE.is_gpr(r))
+    w=RE.size(r)
+    pos=8 if R.AH<=r<=R.BH else 0
+    dst=f'r[{RE.full_register(r)-R.RAX}]'
+    read=f'(({TYPES[w]})({dst}>>{pos}))'
+    def put(v):
+        if w>=4:return f'{dst}=({TYPES[w]})({v});'
+        mask=((1<<(8*w))-1)<<pos
+        return f'{dst}=({dst}&~{mask}ULL)|((U)({TYPES[w]})({v})<<{pos});'
+    return w,read,put
+
+def load(out,p,w):
+    require(w in TYPES)
+    out.append(f'const B *src=readable(g,{p},{w});if(!src)return 0;U loaded=0;__builtin_memcpy(&loaded,src,{w});')
+    return 'loaded'
+
+def conditions(table,prefix):
+    return {getattr(M,prefix+k[1:]):v for k,m in vars(M).items() if k.startswith('J') and m in table
+            for v in [table[m]] if hasattr(M,prefix+k[1:])}
+
+def flag_expr(condition):
+    return ''.join('g->'+ch if ch in 'zcso' else ch for ch in condition)
+
+def integer(i,cmov,setcc):
+    m=i.mnemonic
+    require(m in OPS or m in (M.MOV,M.LEA,M.MOVSX,M.MOVSXD,M.MOVZX,M.CMP,M.TEST) or
+            m in UNARY or m in setcc or m in cmov)
+    out=[]
+    if i.op0_kind==K.MEMORY:
+        w=MemorySizeExt.size(i.memory_size)
+        require(w in TYPES)
+        out.append(f'U p={address(i)};')
+        if m not in (M.CMP,M.TEST):out.append(f'if(!valid(g,p,{w}))return 0;')
+        old=load(out,'p',w) if m!=M.MOV and m not in setcc else None
+        def put(v):return f'write_le(g,p,{v},{w});'
+    else:
+        require(i.op0_kind==K.REGISTER)
+        w,old,put=operand(i.op0_register)
+    if m in setcc:return out+[put('('+flag_expr(setcc[m])+')')]
+    t=TYPES[w]
+    if m==M.NOT:return out+[put(f'~({old})')]
+    if m in UNARY:src='1'
+    elif i.op1_kind==K.MEMORY:
+        size=MemorySizeExt.size(i.memory_size)
+        src=address(i) if m==M.LEA else load(out,address(i),size)
+    elif i.op1_kind==K.REGISTER:size,src,_=operand(i.op1_register)
+    else:
+        require(i.op1_kind in IMMEDIATES)
+        src=f'{i.immediate(1)}ULL'
+    if m in (M.MOVSX,M.MOVSXD):
+        require(size in (1,2,4))
+        sign=1<<(size*8-1)
+        return out+[put(f'(((U)({src})&{2*sign-1}ULL)^{sign}ULL)-{sign}ULL')]
+    if m in (M.MOV,M.MOVZX,M.LEA):return out+[put(src)]
+    if m in cmov:return out+[put(f'({flag_expr(cmov[m])})?({src}):({old})')]
+    op=OPS.get(m,{M.CMP:'-',M.TEST:'&',M.INC:'+',M.DEC:'-',M.NEG:'-'}.get(m))
+    if m==M.NEG:src,old=old,'0'
+    shift=w*8-1
+    out.extend([f'{t} a=({t})({old}),b=({t})({src}),v=({t})(a{op}b);',
+                f'g->z=v==0;g->s=v>>{shift};'])
+    if op in ('-','+'):
+        if m not in (M.INC,M.DEC):out.append('g->c=a<b;' if op=='-' else 'g->c=v<a;')
+        mask='(a^b)' if op=='-' else '(~(a^b))'
+        out.append(f'g->o=({mask}&(a^v))>>{shift};')
+    else:out.append('g->c=g->o=0;')
+    if m not in (M.CMP,M.TEST):out.append(put('v'))
+    return out
+
+SHIFT={M.SHL,M.SAL,M.SHR,M.SAR,M.ROL,M.ROR}
+def shift(i):
+    """32/64-bit register forms with immediate counts, using only unsigned C shifts."""
+    require(i.op0_kind==K.REGISTER and i.op1_kind==K.IMMEDIATE8)
+    width,read,put=operand(i.op0_register)
+    require(width in (4,8))
+    bits=8*width
+    n=i.immediate(1)&(bits-1)
+    if n==0:return [put(read)]
+    t=TYPES[width]
+    m=i.mnemonic
+    if m in (M.SHL,M.SAL):
+        expr=f'a<<{n}'
+        carry=f'(a>>{bits-n})&1'
+    elif m in (M.SHR,M.SAR):
+        expr=f'a>>{n}'
+        if m==M.SAR:expr+=f'|((({t})0-(a>>{bits-1}))<<{bits-n})'
+        carry=f'(a>>{n-1})&1'
+    elif m==M.ROL:
+        expr=f'(a<<{n})|(a>>{bits-n})'
+        carry='v&1'
+    else:
+        expr=f'(a>>{n})|(a<<{bits-n})'
+        carry=f'v>>{bits-1}'
+    lines=[f'{t} a={read},v={expr};g->c={carry};']
+    if m not in (M.ROL,M.ROR):lines.append(f'g->z=v==0;g->s=v>>{bits-1};')
+    if n==1:
+        if m==M.SAR:of='0'
+        elif m==M.SHR:of=f'a>>{bits-1}'
+        elif m==M.ROR:of=f'((v>>{bits-1})^(v>>{bits-2}))&1'
+        else:of=f'(v>>{bits-1})^g->c'
+        lines.append('g->o='+of+';')
+    return lines+[put('v')]

@@ -14,3 +14,5 @@ float or_value(void *,unsigned int);
 int or_draw(void *,unsigned int,unsigned int *);
 int graphics_test(void);
 int udp_test(void);
+int register_test(void);
+int graph_test(void);

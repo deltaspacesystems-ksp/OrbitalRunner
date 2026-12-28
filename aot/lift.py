@@ -24,6 +24,8 @@ def reg(r):
     return f'r[{n}]'
 
 def address(i):
+    if i.is_ip_rel_memory_operand and not i.has_segment_prefix:
+        return f'({i.ip_rel_memory_address}ULL)'
     require(not i.has_segment_prefix and RE.size(i.memory_base)==8)
     a = reg(i.memory_base)
     if i.memory_index != R.NONE:
@@ -49,6 +51,7 @@ def translate(raw, name):
         elif i.op1_kind==K.MEMORY and m in (M.MOV,M.MOVZX):
             size = MemorySizeExt.size(i.memory_size)
             require(size in (1,2,4,8))
+            require(not i.is_ip_rel_memory_operand)
             a = address(i)
             lines.append(f'  if ({a} - base > length || length - ({a} - base) < {size}) return 0;')
             src = '(' + '|'.join(f'((U)mem[{a}-base+{j}]<<{j*8})' for j in range(size)) + ')'

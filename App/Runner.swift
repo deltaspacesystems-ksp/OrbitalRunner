@@ -31,6 +31,8 @@ struct Dashboard: View {
                 }
                 Section("AOT • x86-64 → ARM64") {
                     Text(orbital_test() == 1 ? "Test arytmetyki • OK" : "Test arytmetyki • błąd")
+                    Text(register_test() == 1 ? "Rejestry i pamięć PE • OK" : "Rejestry i pamięć PE • błąd")
+                    Text(graph_test() == 1 ? "Przejścia między funkcjami • OK" : "Przejścia między funkcjami • błąd")
                     Text(flow_test() == 1 ? "Skoki, pętle i wywołania • OK" : "Przepływ sterowania • błąd")
                     Text(vector_test() == 1 ? "SSE i AVX → NEON • OK" : "SIMD • błąd")
                     Text(memory_test() == 1 ? "Pamięć i 7 funkcji Windows • OK" : "Pamięć lub importy • błąd")
@@ -38,7 +40,7 @@ struct Dashboard: View {
                     Text(runtimeResult)
                     Text("Testy na własnych przykładach. Bez JIT i interpretera.").font(.footnote)
                 }
-                Section("Wersja 0.7") {
+                Section("Wersja 0.8") {
                     Text("Steam i testy AOT. Gra i rozgrywka sieciowa nie są jeszcze dostępne.")
                 }
             }
@@ -57,6 +59,16 @@ struct Dashboard: View {
                     }.value
                     metal = "Draw i DrawIndexed • piksele zgodne"
                 } catch { metal = "Błąd testu GPU • " + String(describing: error) }
+                #if targetEnvironment(simulator)
+                if ProcessInfo.processInfo.arguments.contains("--smoke-test") {
+                    let tests = [orbital_test(), register_test(), graph_test(), flow_test(), vector_test(),
+                                 memory_test(), dispatch_test(), heap_test(), thread_test(), udp_test(), graphics_test()]
+                    let report = ["cpu": tests.allSatisfy { $0 == 1 } ? "pass" : "fail",
+                                  "gpu": preview == nil ? metal : "pass",
+                                  "system": UIDevice.current.systemVersion]
+                    try? JSONEncoder().encode(report).write(to: URL.documentsDirectory.appendingPathComponent("smoke.json"), options: .atomic)
+                }
+                #endif
             }
             .fileImporter(isPresented: $picking, allowedContentTypes: [.folder]) { picked in
                 do {

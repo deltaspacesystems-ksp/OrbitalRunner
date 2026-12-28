@@ -39,3 +39,23 @@ jobs:
           path: OrbitalRunner*.ipa
           if-no-files-found: error
           retention-days: 14
+  simulator:
+    needs: translate
+    runs-on: macos-26
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v7
+        with:
+          name: test-source
+      - run: SIMULATOR=1 bash build.sh
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: Simulator
+          path: |
+            smoke.json
+            launcher.png
+          retention-days: 7

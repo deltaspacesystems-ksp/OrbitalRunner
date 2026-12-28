@@ -10,6 +10,8 @@ typedef struct {
     U base, size, budget;
     W z,s,c,o,error;
     B *mem;
+    const B *image;
+    U imageBase, imageSize;
     struct Runtime *rt;
     W tid;
     U tls[16];
@@ -20,6 +22,13 @@ typedef struct {
 
 static int valid(Guest *g,U p,U n) {
     return p>=g->base && p-g->base<=g->size && n<=g->size-(p-g->base);
+}
+static __attribute__((always_inline)) const B *readable(Guest *g,U p,U n) {
+    if(valid(g,p,n))return g->mem+(p-g->base);
+    U off=p-g->imageBase;
+    if(g->image && p>=g->imageBase && off<=g->imageSize && n<=g->imageSize-off)
+        return g->image+off;
+    return 0;
 }
 static U read_le(Guest *g,U p,W n) {
     U x=0;

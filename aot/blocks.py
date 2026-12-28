@@ -2,8 +2,9 @@
 from pathlib import Path
 from bisect import bisect_right
 from iced_x86 import (Decoder, Register as R, RegisterExt as RE, Mnemonic as M,
-                      OpKind as K, MemorySizeExt, EncodingKind)
-from lift import require, Unsupported, reg, address, OPS, IMM
+                      OpKind as K, MemorySizeExt, EncodingKind, Code, RflagsBits)
+from lift import require, Unsupported, reg, address
+from integer import integer, conditions, flag_expr, SHIFT, shift
 
 HEADER = Path(__file__).with_name('guest.h').read_text()
 IMPORTS = {
@@ -20,6 +21,8 @@ GRAPHICS = {3:'CreateBuffer',12:'DrawIndexed',13:'Draw',18:'IASetVertexBuffers',
 COND = {M.JE:'z', M.JNE:'!z', M.JB:'c', M.JAE:'!c', M.JBE:'c||z',
         M.JA:'!c&&!z', M.JL:'s!=o', M.JGE:'s==o', M.JG:'!z&&s==o',
         M.JLE:'z||s!=o', M.JS:'s', M.JNS:'!s', M.JO:'o', M.JNO:'!o'}
+CMOV=conditions(COND,'CMOV')
+SETCC=conditions(COND,'SET')
 VECTOR = {}
 for op,names in [('+','ADDPS PADDD'),('-','SUBPS PSUBD'),('*','MULPS PMULLD'),
                  ('^','XORPS PXOR'),('&','ANDPS PAND'),('|','ORPS POR')]:
@@ -43,11 +46,13 @@ def move_vector(i):
     out=[]
     if store or load:
         require(MemorySizeExt.size(i.memory_size)==w)
-        out.append(f'U p={address(i)};if(!valid(g,p,{w}))return 0;')
+        out.append(f'U p={address(i)};')
+        if store: out.append(f'if(!valid(g,p,{w}))return 0;')
+        else: out.append(f'const B *src=readable(g,p,{w});if(!src)return 0;')
         if VMOVE[i.mnemonic]:out.append(f'if(p%{w})return 0;')
         for h in range(w//16):
             val=f'&g->v[{idx}][{h}]'
-            ptr=f'g->mem+(p-g->base)+{h*16}'
+            ptr=f'g->mem+(p-g->base)+{h*16}' if store else f'src+{h*16}'
             dst,src=(ptr,val) if store else (val,ptr)
             out.append(f'__builtin_memcpy({dst},{src},16);')
     else:
@@ -76,9 +81,40 @@ def vector(i):
         result.append(f'g->v[{d}][1]=(V){{0}};')
     return result
 
+SCALAR_VECTOR={Code.MOVSS_XMM_XMMM32:4,Code.MOVSS_XMMM32_XMM:4,
+               Code.MOVSD_XMM_XMMM64:8,Code.MOVSD_XMMM64_XMM:8}
+
+def move_lane(i):
+    # Legacy scalar loads clear the remaining low 128 bits. Register moves
+    # preserve them. Neither form changes the upper 128 bits of YMM.
+    width=SCALAR_VECTOR[i.code]
+    if i.op0_kind==K.MEMORY:
+        src=i.op1_register-R.XMM0
+        require(0<=src<16)
+        return [f'U p={address(i)};if(!valid(g,p,{width}))return 0;',
+                f'__builtin_memcpy(g->mem+(p-g->base),&g->v[{src}][0],{width});']
+    dst=i.op0_register-R.XMM0
+    require(0<=dst<16)
+    if i.op1_kind==K.MEMORY:
+        return [f'const B *src=readable(g,{address(i)},{width});if(!src)return 0;',
+                f'g->v[{dst}][0]=(V){{0}};__builtin_memcpy(&g->v[{dst}][0],src,{width});']
+    src=i.op1_register-R.XMM0
+    require(0<=src<16)
+    return [f'g->v[{dst}][0][{lane}]=g->v[{src}][0][{lane}];' for lane in range(width//4)]
+
 def scalar(i):
     m=i.mnemonic
-    if m==M.NOP: return []
+    if m in SHIFT:return shift(i)
+    if i.code in SCALAR_VECTOR:return move_lane(i)
+    if m in (M.NOP,M.PAUSE):return []
+    if m==M.CDQ:return ['r[2]=0u-((W)r[0]>>31);']
+    if m==M.CQO:return ['r[2]=0ULL-(r[0]>>63);']
+    if m==M.CWD:return ['r[2]=(r[2]&~65535ULL)|((0ULL-((r[0]>>15)&1))&65535ULL);']
+    if m in (M.CBW,M.CWDE,M.CDQE):
+        n={M.CBW:8,M.CWDE:16,M.CDQE:32}[m]
+        sign=1<<(n-1)
+        high='(r[0]&~65535ULL)|' if m==M.CBW else ''
+        return [f'r[0]={high}((((r[0]&{2*sign-1}ULL)^{sign}ULL)-{sign}ULL)&{(1<<(2*n))-1}ULL);']
     if m in (M.PUSH,M.POP):
         require(i.op0_kind==K.REGISTER and RE.size(i.op0_register)==8)
         d=reg(i.op0_register)
@@ -86,46 +122,10 @@ def scalar(i):
         if m==M.PUSH:
             return ['if(!valid(g,r[4]-8,8))return 0;',f'r[4]-=8;write_le(g,r[4],{d},8);']
         return ['if(!valid(g,r[4],8))return 0;',f'{d}=read_le(g,r[4],8);r[4]+=8;']
-    require(i.op_count==2)
-    if i.op0_kind==K.MEMORY:
-        require(m==M.MOV)
-        n=MemorySizeExt.size(i.memory_size)
-        require(n in (4,8))
-        if i.op1_kind==K.REGISTER: src=reg(i.op1_register)
-        else:
-            require(i.op1_kind in IMM)
-            src=f'{i.immediate(1)}ULL'
-        return [f'U p={address(i)};if(!valid(g,p,{n}))return 0;',f'write_le(g,p,{src},{n});']
-    require(i.op0_kind==K.REGISTER)
-    d=reg(i.op0_register)
-    w=RE.size(i.op0_register)
-    t='W' if w==4 else 'U'
-    out=[]
-    if i.op1_kind==K.MEMORY:
-        p=address(i)
-        if m==M.LEA: src=p
-        else:
-            n=MemorySizeExt.size(i.memory_size)
-            require(n in (1,2,4,8))
-            out.append(f'if(!valid(g,{p},{n}))return 0;')
-            src=f'read_le(g,{p},{n})'
-    elif i.op1_kind==K.REGISTER: src=reg(i.op1_register)
-    else:
-        require(i.op1_kind in IMM)
-        src=f'{i.immediate(1)}ULL'
-    if m in (M.MOV,M.MOVZX,M.LEA):
-        return out+[f'{d}=({t})({src});']
-    op=OPS.get(m,{M.CMP:'-',M.TEST:'&'}.get(m))
-    require(op is not None)
-    shift=w*8-1
-    out.extend([f'{t} a={d},b={src},v=a{op}b;',f'g->z=v==0;g->s=v>>{shift};'])
-    if op=='-': out.append(f'g->c=a<b;g->o=((a^b)&(a^v))>>{shift};')
-    elif op=='+': out.append(f'g->c=v<a;g->o=(~(a^b)&(a^v))>>{shift};')
-    else: out.append('g->c=g->o=0;')
-    if m not in (M.CMP,M.TEST): out.append(f'{d}=v;')
-    return out
+    return integer(i,CMOV,SETCC)
 
-def compile_body(raw,name,base=0x1000,imports=None,*,regions=None,targets=None,runtime=False,graphics=False):
+def compile_body(raw,name,base=0x1000,imports=None,*,regions=None,targets=None,runtime=False,graphics=False,
+                 entry=None,max_steps=512,trace=None):
     """Compile a closed region. Any unrecognised reachable edge rejects the region."""
     # Branch tables are per instruction address, never host function pointers.
     parts=dict(regions or {})
@@ -133,18 +133,23 @@ def compile_body(raw,name,base=0x1000,imports=None,*,regions=None,targets=None,r
     parts[base]=raw
     starts=sorted(parts)
     require(all(a+len(parts[a])<=b for a,b in zip(starts,starts[1:])))
-    todo=[base]
+    entry=base if entry is None else entry
+    todo=[entry]
     blocks={}
     returns=set()
     used=set()
     while todo:
         pc=todo.pop()
         if pc in blocks: continue
+        if len(blocks)>=max_steps: raise Unsupported("instruction budget")
         start=starts[bisect_right(starts,pc)-1]
         chunk=parts[start]
-        require(start<=pc<start+len(chunk))
+        if not start<=pc<start+len(chunk): raise Unsupported("outside")
         i=Decoder(64,chunk[pc-start:pc-start+15],ip=pc).decode()
-        require(not i.is_invalid and not i.has_lock_prefix and not i.has_segment_prefix)
+        if trace is not None: trace[pc]=i.code
+        if i.has_lock_prefix:raise Unsupported("locked operation")
+        if i.has_segment_prefix:raise Unsupported("segment prefix")
+        require(not i.is_invalid)
         nxt=i.next_ip
         require(used.isdisjoint(range(pc,nxt)))
         used.update(range(pc,nxt))
@@ -170,7 +175,8 @@ def compile_body(raw,name,base=0x1000,imports=None,*,regions=None,targets=None,r
             else:
                 require(m in (M.CALL,M.JMP))
                 choices=sorted(set((targets or {}).get(pc,())))
-                require(choices and all(v in parts for v in choices))
+                if not choices: raise Unsupported("indirect call" if m==M.CALL else "indirect jump")
+                require(all(v in parts for v in choices))
                 if i.op0_kind==K.REGISTER:
                     lines.append(f'U dst={reg(i.op0_register)};')
                 else:
@@ -184,7 +190,7 @@ def compile_body(raw,name,base=0x1000,imports=None,*,regions=None,targets=None,r
                 returns.add(nxt)
                 lines+=['if(!valid(g,r[4]-8,8))return 0;',f'r[4]-=8;write_le(g,r[4],{nxt}ULL,8);depth++;']
             if m in COND:
-                cond=''.join('g->'+ch if ch in 'zcso' else ch for ch in COND[m])
+                cond=flag_expr(COND[m])
                 lines.append(f'if({cond})goto L{choices[0]};')
             elif direct: lines.append(f'goto L{choices[0]};')
             else:
@@ -197,9 +203,14 @@ def compile_body(raw,name,base=0x1000,imports=None,*,regions=None,targets=None,r
         if m not in (M.JMP,M.RET):
             todo.append(nxt)
             if m!=M.CALL: lines.append(f'goto L{nxt};')
+        # A later instruction may not consume undefined overflow, including
+        # after a branch merge. Preserve this guard through calls and returns.
+        if i.rflags_read & RflagsBits.OF:lines.insert(0,'if(no_of)return 0;')
+        if i.rflags_modified & RflagsBits.OF:
+            lines.insert(0,'no_of=1;' if i.rflags_undefined & RflagsBits.OF else 'no_of=0;')
         blocks[pc]=lines
     body=[f'__attribute__((noinline)) int {name}(Guest *g){{',
-          'U *r=g->r,depth=0,ret;']
+          'U *r=g->r,depth=0,ret;W no_of=0;']
     for pc,lines in blocks.items():
         body.extend([f'L{pc}: {{if(!g->budget)return 0;g->budget--;',*lines,'}'])
     body+=['leave: if(!depth)return 1;', 'if(!valid(g,r[4],8))return 0;',

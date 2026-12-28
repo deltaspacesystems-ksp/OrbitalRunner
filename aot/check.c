@@ -8,6 +8,8 @@ int main(void){
     for(int i=0;i<32;i++) if (!thread_test()) return 7;
     if (!graphics_test()) return 8;
     if (!udp_test()) return 9;
+    if (!register_test()) return 10;
+    if (!graph_test()) return 11;
     return 0;
 }
 

@@ -18,6 +18,6 @@ echo '#include "Steam/lzma_shim.h"' >> "$work/Bridge.h"
 steamFiles=()
 while IFS= read -r file; do steamFiles+=("$file"); done < <(find "$work/Steam" -name '*.swift' ! -name SteamSignInView.swift)
 for file in "$work"/Steam/*.c; do
-  xcrun --sdk iphoneos clang -target arm64-apple-ios17.0 -O2 -c "$file" -o "$file.o"
+  xcrun --sdk "${sdkName:-iphoneos}" clang -target "${triple:-arm64-apple-ios17.0}" -O2 -c "$file" -o "$file.o"
 done
 cp .local/Madeira/{LICENSE,COPYING,LICENSE-EXCEPTION.md,THIRD-PARTY-NOTICES.md} "$app/"
