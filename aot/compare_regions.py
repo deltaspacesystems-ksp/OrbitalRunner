@@ -1,0 +1,77 @@
+"""Compare translated EXE blocks with x86 in isolated host emulators."""
+import json, struct, random
+from pathlib import Path
+import lief, unicorn as u
+from unicorn import x86_const as X, arm64_const as A
+
+out=Path('.local')
+obj=lief.parse(str(out/'blocks.o'))
+section=obj.get_section('__text')
+assert all(rel.symbol.name=='_win_memmove' for rel in section.relocations)
+symbols={s.name:s.value for s in obj.symbols}
+blocks=json.loads((out/'regions.txt').read_text())
+bodies=(out/'blocks.c').read_text().split('int block')[1:]
+assert len(bodies)==len(blocks)
+arm,mem,state,stop=0x100000,0x500000,0x700000,0x780000
+a=u.Uc(u.UC_ARCH_ARM64,u.UC_MODE_ARM)
+x=u.Uc(u.UC_ARCH_X86,u.UC_MODE_64)
+a.mem_map(arm,0x400000)
+a.mem_write(arm,bytes(section.content))
+a.mem_map(state,0x100000)
+size=0x4000
+for cpu in (a,x):cpu.mem_map(mem,size)
+image=0x140000000
+x.mem_map(image,0x8000000)
+regs=[getattr(X,'UC_X86_REG_R'+s) for s in 'AX CX DX BX SP BP SI DI 8 9 10 11 12 13 14 15'.split()]
+rng=random.Random(137)
+ref=rng.randbytes(size)
+vec=bytes(512)
+def visit(cpu,addr,n,_):
+    global depth,finished
+    if n==1 and cpu.mem_read(addr,1)==b'\xc3':
+        if not depth:
+            finished=True
+            cpu.emu_stop()
+        else:depth-=1
+    elif n==5 and cpu.mem_read(addr,1)==b'\xe8':
+        depth+=1
+x.hook_add(u.UC_HOOK_CODE,visit)
+ok=skipped=imports=0
+for (rva,raw),body in zip(blocks.items(),bodies):
+    if 'win_' in body:
+        imports+=1
+        continue
+    entry=image+int(rva)
+    code=bytes.fromhex(raw)
+    x.mem_write(entry,code)
+    inputs=[mem+0x2000+rng.randrange(-128,128) for _ in regs]
+    inputs[4]=mem+0x2000
+    for reg,val in zip(regs,inputs):x.reg_write(reg,val)
+    x.reg_write(X.UC_X86_REG_EFLAGS,2)
+    if 'g->v[' in body:
+        vec=rng.randbytes(512)
+        for j in range(16):
+            x.reg_write(X.UC_X86_REG_YMM0+j,int.from_bytes(vec[j*32:j*32+32],'little'))
+    for cpu in (x,a):cpu.mem_write(mem,ref)
+    a.mem_write(state,struct.pack('<16Q',*inputs)+vec+struct.pack('<3Q5I4xQ',mem,size,1000,0,0,0,0,0,mem))
+    a.reg_write(A.UC_ARM64_REG_X0,state)
+    a.reg_write(A.UC_ARM64_REG_LR,stop)
+    a.reg_write(A.UC_ARM64_REG_SP,stop-16)
+    a.emu_start(arm+symbols['_block'+rva],stop,count=50000)
+    assert a.reg_read(A.UC_ARM64_REG_PC)==stop
+    if not a.reg_read(A.UC_ARM64_REG_X0):
+        skipped+=1
+        continue
+    depth=0
+    finished=False
+    x.emu_start(entry,entry+len(code),count=1001)
+    assert finished, rva
+    assert a.mem_read(state,128)==struct.pack('<16Q',*(x.reg_read(r) for r in regs)),('regs',rva)
+    assert a.mem_read(mem,size)==x.mem_read(mem,size),('memory',rva)
+    flags=x.reg_read(X.UC_X86_REG_EFLAGS)
+    assert struct.unpack('<4I',a.mem_read(state+640+24,16))==tuple((flags>>k)&1 for k in (6,7,0,11)),('flags',rva)
+    if 'g->v[' in body:
+        for j in range(16):
+            assert x.reg_read(X.UC_X86_REG_YMM0+j)==int.from_bytes(a.mem_read(state+128+j*32,32),'little'),('vector',rva)
+    ok+=1
+print('match',ok,'rejected at runtime',skipped,'imports excluded',imports)

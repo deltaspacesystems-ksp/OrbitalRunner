@@ -1,6 +1,6 @@
 """Inventory closed regions from the exception directory. All outputs stay local."""
 from collections import Counter
-import json, pathlib, struct, sys
+import json, pathlib, struct, sys, re
 import pefile
 from blocks import IMPORTS, HEADER, compile_body, Unsupported
 
@@ -30,7 +30,8 @@ with (out/'blocks.c').open('w') as f:
         except Unsupported: continue
         if 'goto leave;' not in body:continue
         stats['accepted']+=1
-        for key,token in [('branch','if(g->'),('calls','depth++;'),('simd','g->v['),('iat','win_'),('store','write_le(')]:
+        if re.search(r'if\(!?g->[szoc]',body): stats['branch']+=1
+        for key,token in [('calls','depth++;'),('simd','g->v['),('iat','win_'),('store','write_le(')]:
             if token in body:stats[key]+=1
         data[start]=raw.hex()
         f.write(body)

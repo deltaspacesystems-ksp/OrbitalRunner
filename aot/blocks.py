@@ -20,6 +20,38 @@ for op,names in [('+','ADDPS PADDD'),('-','SUBPS PSUBD'),('*','MULPS PMULLD'),
         for prefix in ('','V'):
             VECTOR[getattr(M,prefix+name)] = (op, name in ('ADDPS','SUBPS','MULPS'))
 
+VMOVE = {getattr(M,prefix+n):n in ('MOVAPS','MOVAPD','MOVDQA')
+         for prefix in ('','V') for n in ('MOVAPS','MOVAPD','MOVDQA','MOVUPS','MOVUPD','MOVDQU')}
+
+def move_vector(i):
+    require(i.encoding in (EncodingKind.LEGACY,EncodingKind.VEX) and i.op_count==2)
+    store=i.op0_kind==K.MEMORY
+    load=i.op1_kind==K.MEMORY
+    register=i.op1_register if store else i.op0_register
+    w=RE.size(register)
+    require(w in (16,32))
+    first=R.XMM0 if w==16 else R.YMM0
+    idx=register-first
+    require(0<=idx<16)
+    out=[]
+    if store or load:
+        require(MemorySizeExt.size(i.memory_size)==w)
+        out.append(f'U p={address(i)};if(!valid(g,p,{w}))return 0;')
+        if VMOVE[i.mnemonic]:out.append(f'if(p%{w})return 0;')
+        for h in range(w//16):
+            val=f'&g->v[{idx}][{h}]'
+            ptr=f'g->mem+(p-g->base)+{h*16}'
+            dst,src=(ptr,val) if store else (val,ptr)
+            out.append(f'__builtin_memcpy({dst},{src},16);')
+    else:
+        other=i.op1_register-first
+        require(0<=other<16)
+        for h in range(w//16):
+            out.append(f'g->v[{idx}][{h}]=g->v[{other}][{h}];')
+    if not store and w==16 and i.encoding==EncodingKind.VEX:
+        out.append(f'g->v[{idx}][1]=(V){{0}};')
+    return out
+
 def vector(i):
     require(i.encoding in (EncodingKind.LEGACY,EncodingKind.VEX))
     vex = i.encoding==EncodingKind.VEX
@@ -121,6 +153,8 @@ def compile_body(raw,name,base=0x1000,imports=None):
                 cond=''.join('g->'+ch if ch in 'zcso' else ch for ch in COND[m])
                 lines.append(f'if({cond})goto L{target};')
             else: lines.append(f'goto L{target};')
+        elif m in VMOVE:
+            lines=move_vector(i)
         else:
             lines=vector(i) if m in VECTOR else scalar(i)
         if m not in (M.JMP,M.RET):

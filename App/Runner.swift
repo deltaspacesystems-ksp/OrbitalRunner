@@ -30,7 +30,7 @@ struct Dashboard: View {
                     Text(memory_test() == 1 ? "Pamięć i 7 funkcji Windows • OK" : "Pamięć lub importy • błąd")
                     Text("Testy na własnych przykładach. Bez JIT i interpretera.").font(.footnote)
                 }
-                Section("Wersja 0.3") {
+                Section("Wersja 0.3.1") {
                     Text("Test sprzętu i plików. Ta kompilacja nie uruchamia jeszcze aplikacji Windows.")
                 }
             }

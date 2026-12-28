@@ -11,6 +11,8 @@ cases = {
     'vec_sse':'0f58c1 0f59c2 c3',
     'vec_avx':'c5f458c2 c3',
     'vec_short':'c5f058c2 c3',
+    'vec_copy':'c5fc1001 c5fc1102 c3',
+    'vec_aligned':'0f2801 0f2902 c3',
     'vec_int':'c5f5fec2 c3',
     'memory':'53 4889cb 48895301 488b4301 5b c3'
 }
@@ -89,6 +91,14 @@ int memory_test(void){
     if(api_memcpy(&g))return 0;
     g.r[1]=4223;g.r[8]=~0ULL;
     if(api_memset(&g))return 0;
+    for(W i=0;i<32;i++)m[i+1]=(B)i;
+    g.r[1]=4097;g.r[2]=4161;
+    if(vec_aligned(&g)||!vec_copy(&g))return 0;
+    for(W i=0;i<32;i++)if(m[65+i]!=i)return 0;
+    g.r[1]=4096;g.r[2]=4160;
+    if(!vec_aligned(&g))return 0;
+    g.r[2]=4220;
+    if(vec_copy(&g))return 0;
     g.r[1]=123;
     return api_SetLastError(&g)&&api_GetLastError(&g)&&g.r[0]==123;
 }
