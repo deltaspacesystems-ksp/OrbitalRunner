@@ -64,7 +64,7 @@ def translate(raw, name):
             require(m in (M.MOV,M.MOVZX,M.LEA))
         lines.append(f'  {dest} = {cast}({src});')
     require(end and lines)
-    return (f'int {name}(U *r,const unsigned char *mem,U base,U length) {{\n'
+    return (f'__attribute__((noinline)) int {name}(U *r,const unsigned char *mem,U base,U length) {{\n'
             + '\n'.join(lines) + '\n  return 1;\n}\n')
 
 if __name__ == '__main__':
@@ -77,4 +77,5 @@ int orbital_test(void) {
     return fixture(r,0,0,0) && r[0]==(42^0x55);
 }
 """)
+
 
