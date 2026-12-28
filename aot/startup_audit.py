@@ -10,13 +10,9 @@ from module_aot import Unit,compile_body,Unsupported
 def inspect(path):
     pe=pefile.PE(str(path),fast_load=True)
     if pe.FILE_HEADER.Machine!=0x8664:raise ValueError('Expected x64')
-    pe.parse_data_directories(directories=[1,13])
-    slots={}
-    for attr in ('DIRECTORY_ENTRY_IMPORT','DIRECTORY_ENTRY_DELAY_IMPORT'):
-        for dll in getattr(pe,attr,[]):
-            for item in dll.imports:
-                fn=item.name.decode(errors='replace') if item.name else '#'+str(item.ordinal)
-                slots[item.address]=dll.dll.decode(errors='replace')+'!'+fn
+    from blocks import import_table
+    slots=import_table(pe)
+    bound=Counter()
     base=pe.OPTIONAL_HEADER.ImageBase
     ep=pe.OPTIONAL_HEADER.AddressOfEntryPoint
     section=pe.get_section_by_rva(ep)
@@ -52,11 +48,12 @@ def inspect(path):
                 ins=Decoder(64,data[last-start:last-start+15],ip=last).decode()
                 why=slots[ins.ip_rel_memory_address]
             failures[why]+=1
+        bound.update(unit.imports)
         sites.update(unit.indirect)
         for target in sorted(unit.direct-seen):
             pending.append(target)
             seen.add(target)
-    result.update(lowered=accepted,indirectSites=len(sites),firstFailures=failures,pending=len(pending))
+    result.update(lowered=accepted,indirectSites=len(sites),boundImports=bound,firstFailures=failures,pending=len(pending))
     return result
 
 if __name__=='__main__':

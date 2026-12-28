@@ -4,11 +4,11 @@ typedef unsigned int W;
 typedef unsigned long long U;
 typedef W V __attribute__((vector_size(16)));
 typedef float F __attribute__((vector_size(16)));
-typedef struct {
+typedef struct Guest {
     U r[16];
     V v[16][2];
     U base, size, budget;
-    W z,s,c,o,error;
+    W z,s,c,o,error,imported;
     B *mem;
     const B *image;
     U imageBase, imageSize;
@@ -18,6 +18,7 @@ typedef struct {
     W generation[16];
     void *graphics;
     struct Datagram *net;
+    int (*service)(struct Guest *,W);
 } Guest;
 
 static int valid(Guest *g,U p,U n) {
@@ -40,12 +41,19 @@ static void write_le(Guest *g,U p,U x,W n) {
 }
 static int win_SetLastError(Guest *g){g->error=(W)g->r[1];return 1;}
 static int win_GetLastError(Guest *g){g->r[0]=g->error;return 1;}
+static int win_InitializeSListHead(Guest *g){
+    U p=g->r[1];
+    if((p&15)||!valid(g,p,16))return 0;
+    write_le(g,p,0,8);write_le(g,p+8,0,8);return 1;
+}
 static int win_memmove(Guest *g){
     U d=g->r[1],s=g->r[2],n=g->r[8];
-    if(!valid(g,d,n)||!valid(g,s,n)) return 0;
+    if(!n){g->r[0]=d;return 1;}
+    const B *src=readable(g,s,n);
+    if(!valid(g,d,n)||!src) return 0;
     B *m=g->mem;
-    if(d>s){ for(U i=n;i;i--) m[d-g->base+i-1]=m[s-g->base+i-1]; }
-    else { for(U i=0;i<n;i++) m[d-g->base+i]=m[s-g->base+i]; }
+    if(d>s){ for(U i=n;i;i--) m[d-g->base+i-1]=src[i-1]; }
+    else { for(U i=0;i<n;i++) m[d-g->base+i]=src[i]; }
     g->r[0]=d;return 1;
 }
 static int win_memcpy(Guest *g){return win_memmove(g);}
@@ -57,17 +65,21 @@ static int win_memset(Guest *g){
 }
 static int win_memcmp(Guest *g){
     U a=g->r[1],b=g->r[2],n=g->r[8];
-    if(!valid(g,a,n)||!valid(g,b,n)) return 0;
+    if(!n){g->r[0]=0;return 1;}
+    const B *left=readable(g,a,n),*right=readable(g,b,n);
+    if(!left||!right) return 0;
     for(U i=0;i<n;i++){
-        int diff=g->mem[a-g->base+i]-g->mem[b-g->base+i];
+        int diff=left[i]-right[i];
         if(diff){g->r[0]=(W)diff;return 1;}
     }
     g->r[0]=0;return 1;
 }
 static int win_strlen(Guest *g){
     U a=g->r[1];
-    if(!valid(g,a,1)) return 0;
-    for(U i=0;i<g->size-(a-g->base);i++)
-        if(!g->mem[a-g->base+i]) {g->r[0]=i;return 1;}
+    const B *src=readable(g,a,1);
+    if(!src)return 0;
+    U size=valid(g,a,1)?g->size-(a-g->base):g->imageSize-(a-g->imageBase);
+    for(U i=0;i<size;i++)
+        if(!src[i]) {g->r[0]=i;return 1;}
     return 0;
 }

@@ -126,7 +126,7 @@ if '--native-sse' in sys.argv:
     native=build()
 original_ref=ref
 for (rva,raw),body in zip(blocks.items(),bodies):
-    if 'win_' in body:
+    if 'win_' in body and 'static int run_module(' not in source:
         imports+=1
         continue
     if linked:
@@ -168,6 +168,9 @@ for (rva,raw),body in zip(blocks.items(),bodies):
     if archive:a.reg_write(A.UC_ARM64_REG_X1,entry)
     a.emu_start(arm+symbols['_run_module' if archive else '_'+prefix+rva],stop,count=2000000 if archive else 50000)
     assert a.reg_read(A.UC_ARM64_REG_PC)==stop,rva
+    if any(a.mem_read(state+684,4)):
+        imports+=1
+        continue
     if not a.reg_read(A.UC_ARM64_REG_X0):
         skipped+=1
         continue

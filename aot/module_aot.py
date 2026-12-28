@@ -7,6 +7,7 @@ class Unit:
         self.iat=iat
         self.direct=set()
         self.indirect=set()
+        self.imports=set()
 
     def emit(self,name,entry,blocks,returns):
         lines=[f'static __attribute__((noinline)) int {name}(Guest *g,Flight *f,U resume){{',
@@ -72,7 +73,15 @@ def fixture():
            0xc000:'c3',0xd000:'488d044d08000000 c3',
            0xe000:'48f7e2 c3',0xe100:'ffd1 7401 c3 c3',
            0xe200:'486bc002 4819d2 4883d000 c3'}
-    units={pc:compile_body(bytes.fromhex(code),f'unit{pc}',pc,module=Unit(codes))
+    imports={}
+    for n,fn in enumerate(('GetSystemTimeAsFileTime','QueryPerformanceCounter',
+                           'QueryPerformanceFrequency','GetCurrentProcessId','GetCurrentThreadId',
+                           'TlsAlloc','TlsSetValue','TlsGetValue','TlsFree','InitializeSListHead',
+                           'SetLastError','GetLastError','memcpy')):
+        pc=0xf000+16*n
+        imports[pc+8]=('vcruntime140.dll!' if fn=='memcpy' else 'kernel32.dll!')+fn
+        codes[pc]='ff2502000000' if n%2 else 'ff1502000000 c3'
+    units={pc:compile_body(bytes.fromhex(code),f'unit{pc}',pc,module=Unit(codes,imports))
            for pc,code in codes.items()}
     return '\n'.join(link(units))+"""
 static int module_test(void){

@@ -67,12 +67,38 @@ static int thread_checks(Guest *g){
     if(!api_TlsGetValue(g)||r[0]!=77||!api_TlsFree(g)||!r[0])return 0;
     return api_TlsAlloc(g)&&r[0]==index&&api_TlsGetValue(g)&&!r[0];
 }
+static int module_services(Guest *g){
+    U p=g->base,*r=g->r,sp=r[4];
+    r[1]=p;
+    if(!run_module(g,0xf000)||read_le(g,p,8)<=116444736000000000ULL)return 0;
+    if(!run_module(g,0xf010))return 0;
+    U before=read_le(g,p,8);
+    if(!run_module(g,0xf010)||read_le(g,p,8)<before)return 0;
+    if(!run_module(g,0xf020)||read_le(g,p,8)!=1000000000ULL)return 0;
+    if(!run_module(g,0xf030)||r[0]!=(W)getpid())return 0;
+    if(!run_module(g,0xf040)||r[0]!=g->tid)return 0;
+    if(!run_module(g,0xf050)||r[0]>=16)return 0;
+    r[1]=r[0];r[2]=345;
+    if(!run_module(g,0xf060)||!r[0]||!run_module(g,0xf070)||r[0]!=345)return 0;
+    if(!run_module(g,0xf080)||!r[0])return 0;
+    r[1]=p;
+    if(!run_module(g,0xf090)||read_le(g,p,8)||read_le(g,p+8,8))return 0;
+    r[1]=77;
+    if(!run_module(g,0xf0a0)||!run_module(g,0xf0b0)||r[0]!=77)return 0;
+    B data[4]={1,2,3,4};
+    g->image=data;g->imageBase=0x500000;g->imageSize=4;
+    r[1]=p;r[2]=g->imageBase;r[8]=4;
+    int ok=run_module(g,0xf0c0)&&read_le(g,p,4)==0x04030201;
+    g->image=0;g->imageSize=0;
+    r[1]=g->base+g->size-4;
+    return ok&&!run_module(g,0xf000)&&r[4]==sp&&g->imported;
+}
 static int exercise(int threads){
     Guest g;
     Runtime rt;
     B m[ARENA]={0};
     if(!runtime_init(&rt,&g,m,0x8000,worker_aot))return 0;
-    int ok=threads?thread_checks(&g):heap_checks(&g);
+    int ok=threads?thread_checks(&g):(module_services(&g)&&heap_checks(&g));
     runtime_end(&rt);
     return ok;
 }

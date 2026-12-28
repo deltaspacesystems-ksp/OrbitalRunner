@@ -11,8 +11,8 @@ def scan(path,tag,limit):
     out.mkdir(parents=True,exist_ok=False)
     pe=pefile.PE(str(path),fast_load=True)
     if pe.FILE_HEADER.Machine!=0x8664:raise ValueError('Expected x64')
-    pe.parse_data_directories(directories=[1])
-    iat={i.address for dll in getattr(pe,'DIRECTORY_ENTRY_IMPORT',[]) for i in dll.imports}
+    from blocks import import_table
+    iat=import_table(pe)
     base=pe.OPTIONAL_HEADER.ImageBase
     image=pe.get_memory_mapped_image()
     section=next(s for s in pe.sections if s.Name.rstrip(b'\0')==b'.text' and s.Characteristics&0x20000000)
@@ -31,6 +31,7 @@ def scan(path,tag,limit):
     sites=set()
     dynamic=set()
     batch={}
+    bound={}
     def lower(pc,unit,trace):
         return compile_body(text,'unit'+str(pc),base+start,entry=pc,max_steps=1024,trace=trace,module=unit)
     while pending:
@@ -42,6 +43,7 @@ def scan(path,tag,limit):
             failed[str(exc) or CODES[trace[next(reversed(trace))]]]+=1
             continue
         deps[pc]=unit.direct
+        if unit.imports:bound[pc]=unit.imports
         if unit.indirect:
             sites.update(unit.indirect)
             dynamic.add(pc)
@@ -63,9 +65,10 @@ def scan(path,tag,limit):
                indirectSites=len(sites),dynamicUnits=len(dynamic),directDependenciesMet=len(viable),
                dynamicWithDirectDeps=len(viable&dynamic),staticOnly=len(static),
                entry='outside .text' if base+ep not in roots else 'lowered' if base+ep in deps else 'unsupported')
+    stats["withImports"]=len(viable&bound.keys())
     print(path.name,stats,failed.most_common(10),flush=True)
     (out/'profile.json').write_text(json.dumps(dict(stats=stats,sha=hashlib.sha256(image).hexdigest(),
-        base=base,failed=failed,viable=sorted(viable),dynamic=sorted(dynamic),sites=sorted(sites))))
+        base=base,bound=Counter(sym for pc in viable&bound.keys() for sym in bound[pc]),failed=failed,viable=sorted(viable),dynamic=sorted(dynamic),sites=sorted(sites))))
     # Alternate ordinary and indirect units, always including their direct dependencies.
     from itertools import zip_longest
     for pair in zip_longest(sorted(viable&dynamic),sorted(viable-dynamic)):

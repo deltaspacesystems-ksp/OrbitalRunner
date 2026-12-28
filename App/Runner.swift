@@ -40,7 +40,7 @@ struct Dashboard: View {
                     Text(runtimeResult)
                     Text("Testy na własnych przykładach. Bez JIT i interpretera.").font(.footnote)
                 }
-                Section("Wersja 0.8.2") {
+                Section("Wersja 0.8.3") {
                     Text("Steam i testy AOT. Gra i rozgrywka sieciowa nie są jeszcze dostępne.")
                 }
             }

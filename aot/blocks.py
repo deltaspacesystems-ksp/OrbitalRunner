@@ -16,6 +16,33 @@ IMPORTS = {
 EXTRA = ('GetProcessHeap','HeapAlloc','HeapFree','VirtualAlloc','VirtualFree',
          'GetCurrentThreadId','CreateThread','CloseHandle','WaitForSingleObject',
          'WaitForSingleObjectEx','TlsAlloc','TlsFree','TlsGetValue','TlsSetValue')
+HOST_SERVICES=EXTRA+('GetSystemTimeAsFileTime','QueryPerformanceCounter','QueryPerformanceFrequency','GetCurrentProcessId')
+
+def import_table(pe):
+    pe.parse_data_directories(directories=[1,13])
+    return {i.address:dll.dll.decode(errors='replace').lower()+'!'+(
+            i.name.decode(errors='replace') if i.name else '#'+str(i.ordinal))
+            for attr in ('DIRECTORY_ENTRY_IMPORT','DIRECTORY_ENTRY_DELAY_IMPORT')
+            for dll in getattr(pe,attr,[]) for i in dll.imports}
+
+def module_import(unit,i):
+    slot=i.ip_rel_memory_address
+    symbol=unit.iat.get(slot,'') if isinstance(unit.iat,dict) else ''
+    dll,_,fn=symbol.partition('!')
+    if dll=='kernel32.dll' and fn in HOST_SERVICES:
+        call=f'g->service && g->service(g,{HOST_SERVICES.index(fn)+1})'
+    elif fn in IMPORTS.get(dll,()) or (dll=='kernel32.dll' and fn=='InitializeSListHead'):
+        call=f'win_{fn}(g)'
+    else:raise Unsupported('unlinked import')
+    unit.imports.add(symbol)
+    lines=['g->imported=1;']
+    if i.mnemonic==M.CALL:
+        lines+=['if(!valid(g,r[4]-8,8))return 0;',f'write_le(g,r[4]-8,{i.next_ip}ULL,8);']
+    if i.mnemonic==M.JMP and fn=='CreateThread':
+        lines+=['if(!valid(g,r[4],8))return 0;r[4]+=8;',f'int ok=({call});r[4]-=8;return ok;']
+    else:
+        lines+=[f'if(!({call}))return 0;', 'return 1;' if i.mnemonic==M.JMP else f'goto L{i.next_ip};']
+    return lines
 UDP=('socket','closesocket','bind','sendto','recvfrom','WSAGetLastError')
 GRAPHICS = {3:'CreateBuffer',12:'DrawIndexed',13:'Draw',18:'IASetVertexBuffers',
             19:'IASetIndexBuffer',24:'IASetPrimitiveTopology',44:'RSSetViewports',50:'ClearRenderTargetView'}
@@ -169,10 +196,10 @@ def compile_body(raw,name,base=0x1000,imports=None,*,regions=None,targets=None,r
         if m==M.RET:
             require(i.len==1)
             lines=['goto leave;'] if module is None else ['return 1;']
+        elif module is not None and m in (M.CALL,M.JMP) and i.is_ip_rel_memory_operand and i.ip_rel_memory_address in module.iat:
+            lines=module_import(module,i)
         elif module is not None and m in (M.CALL,M.JMP) and (
                 i.op0_kind!=K.NEAR_BRANCH64 or m==M.CALL or i.near_branch_target in module.roots):
-            if i.is_ip_rel_memory_operand and i.ip_rel_memory_address in module.iat:
-                raise Unsupported('unlinked import')
             if i.op0_kind==K.NEAR_BRANCH64:
                 module.direct.add(i.near_branch_target)
                 lines=[f'U dst={i.near_branch_target}ULL;']

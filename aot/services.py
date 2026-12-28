@@ -1,10 +1,34 @@
 """Original indirect-edge, allocation and threading tests for the shipped binary."""
 from pathlib import Path
-from blocks import compile_body, EXTRA
+from blocks import compile_body, EXTRA, HOST_SERVICES
 import struct
 
 def emit():
     print(Path(__file__).with_name('runtime.h').read_text())
+    print(r'''
+static int win_GetCurrentProcessId(Guest *g){g->r[0]=(W)getpid();return 1;}
+static int win_GetSystemTimeAsFileTime(Guest *g){
+    struct timespec t;
+    if(!valid(g,g->r[1],8)||clock_gettime(CLOCK_REALTIME,&t))return 0;
+    U value=((U)t.tv_sec+11644473600ULL)*10000000ULL+(U)t.tv_nsec/100;
+    write_le(g,g->r[1],value,8);return 1;
+}
+static int win_QueryPerformanceCounter(Guest *g){
+    struct timespec t;
+    if(!valid(g,g->r[1],8)||clock_gettime(CLOCK_MONOTONIC,&t))return 0;
+    write_le(g,g->r[1],(U)t.tv_sec*1000000000ULL+(U)t.tv_nsec,8);
+    g->r[0]=1;return 1;
+}
+static int win_QueryPerformanceFrequency(Guest *g){
+    if(!valid(g,g->r[1],8))return 0;
+    write_le(g,g->r[1],1000000000ULL,8);g->r[0]=1;return 1;
+}
+static int host_service(Guest *g,W id){
+    switch(id){
+''')
+    for n,fn in enumerate(HOST_SERVICES,1):
+        print(f'case {n}:return win_{fn}(g);')
+    print('default:return 0;}}')
     for fn in EXTRA:
         print(compile_body(bytes.fromhex('ff15fa0f0000c3'),'api_'+fn,
                            imports={0x2000:('kernel32.dll',fn)},runtime=True))

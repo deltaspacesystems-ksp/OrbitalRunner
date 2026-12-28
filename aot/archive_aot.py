@@ -21,8 +21,8 @@ def build(path,tag,output,clang=None):
            if start<=a<b<=end}
     ep=pe.OPTIONAL_HEADER.AddressOfEntryPoint
     if start<=ep<end:roots.add(base+ep)
-    pe.parse_data_directories(directories=[1])
-    iat={i.address for dll in getattr(pe,'DIRECTORY_ENTRY_IMPORT',[]) for i in dll.imports}
+    from blocks import import_table
+    iat=import_table(pe)
     addresses=sorted(set(info['viable']))
     viable=set(addresses)
     if not viable:raise ValueError('No viable units')

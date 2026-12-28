@@ -3,6 +3,8 @@
 #include <string.h>
 #include <time.h>
 #include <errno.h>
+#include <unistd.h>
+static int host_service(Guest *,W);
 enum { SLOTS=4, STACK=4096, HEAP=32768, ARENA=HEAP+(SLOTS+1)*STACK };
 typedef struct { U p,n; W page; } Span;
 typedef int (*Entry)(Guest *);
@@ -26,7 +28,7 @@ static int runtime_init(Runtime *rt,Guest *g,B *mem,U entry,Entry fn){
     *rt=(Runtime){.entry=entry,.run=fn};
     if(pthread_mutex_init(&rt->lock,0))return 0;
     if(pthread_cond_init(&rt->cv,0)){pthread_mutex_destroy(&rt->lock);return 0;}
-    *g=(Guest){.base=0x10000,.mem=mem,.size=ARENA,.budget=100000,.rt=rt,.tid=1};
+    *g=(Guest){.base=0x10000,.mem=mem,.size=ARENA,.budget=100000,.rt=rt,.tid=1,.service=host_service};
     g->r[4]=g->base+HEAP+STACK-72;
     return 1;
 }
@@ -138,7 +140,8 @@ static int win_CreateThread(Guest *g){
         Worker *w=&rt->workers[i];
         if(w->live)continue;
         w->run=rt->run;
-        w->g=(Guest){.base=g->base,.size=g->size,.mem=g->mem,.rt=rt,.budget=100000,.tid=i+2};
+        w->g=(Guest){.base=g->base,.size=g->size,.mem=g->mem,.rt=rt,.budget=100000,.tid=i+2,
+            .image=g->image,.imageBase=g->imageBase,.imageSize=g->imageSize,.service=g->service};
         w->g.r[1]=g->r[9];
         w->g.r[4]=g->base+HEAP+(i+2)*STACK-72;
         if(!pthread_create(&w->thread,0,worker_main,w)){
