@@ -36,8 +36,10 @@ struct Dashboard: View {
                     else { return "Metal • błąd inicjalizacji" }
                     blit.fill(buffer: buf, range: 0..<256, value: 42)
                     blit.endEncoding()
-                    cmd.commit()
-                    cmd.waitUntilCompleted()
+                    await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+                        cmd.addCompletedHandler { _ in done.resume() }
+                        cmd.commit()
+                    }
                     let ok = cmd.status == .completed && buf.contents().load(as: UInt8.self) == 42
                     return gpu.name + (ok ? " • test Metal OK" : " • błąd Metal")
                 }.value
@@ -63,10 +65,14 @@ func inspect(_ root: URL) -> String {
         defer { try? handle.close() }
         let bytes = [UInt8](try handle.read(upToCount: 4096) ?? Data())
         guard bytes.count >= 64, bytes.starts(with: [77,90]) else { return "Niepoprawny nagłówek DOS." }
-        let offset = (0..<4).reduce(0) { $0 | (Int(bytes[60+$1]) << (8*$1)) }
+        var offset = 0
+        for index in 0..<4 { offset |= Int(bytes[60 + index]) << (index * 8) }
         guard bytes.dropFirst(offset).starts(with: [80,69,0,0,100,134]) else { return "Brak nagłówka PE x86-64." }
         let size = try pak.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
         guard size > 0 else { return "Pusty pakiet danych." }
-        return "EXE • PE x86-64\nPAK • \(size) B\n" + (size == 2911212383 ? "Rozmiar zgodny z kompilacją 27271880." : "Rozmiar inny niż w kompilacji 27271880.")
+        let steam = root.appendingPathComponent("Engine/Binaries/ThirdParty/Steamworks/Steamv151/Win64/steam_api64.dll")
+        let api = FileManager.default.isReadableFile(atPath: steam.path) ? "Steam API • OK" : "Brak Steam API v151"
+        return "\(api)\nEXE • PE x86-64\nPAK • \(size) B\n" + (size == 2911212383 ? "Rozmiar zgodny z kompilacją 27271880." : "Rozmiar inny niż w kompilacji 27271880.")
     } catch { return "Sprawdź folder Astro i dostęp do plików.\n" + error.localizedDescription }
 }
+
