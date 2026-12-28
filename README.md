@@ -46,6 +46,25 @@ Skrypt wybiera z tabeli wyjątków wpisy do 512 bajtów w sekcji .text. Z każde
 
 Pierwsza próbka pochodzi z grafów wychodzących poza pierwotny zakres. Kolejne próbki z --prior obejmują tylko nowo przyjęte punkty. Poprzedni profil musi odpowiadać temu samemu obrazowi PE. Opcja --replay ponownie generuje i kompiluje wybrane wcześniej próbki. Pliki .local zawierają dane prywatne gry i nie trafiają do Git. Wynik results.json podaje liczbę różnych przypadków porównanych na co najmniej jednym z czterech zestawów danych oraz liczbę przypadków bez ukończonego porównania.
 
+### Moduły AOT i cele pośrednie
+
+Tryb modułowy kompiluje osobne funkcje dla adresów wejściowych. CALL i JMP przez rejestr lub wskaźnik mogą wybrać dowolne skompilowane wejście tego modułu. To szerszy zbiór niż w testach z listą celów dla pojedynczej instrukcji. Dispatcher sprawdza adres przed zmianą stosu. RET sprawdza adres powrotu względem osobnego stosu 256 kontynuacji. Nieznany cel, zmieniony powrót lub wyczerpanie budżetu zatrzymują próbę.
+
+Skan obejmuje wpisy tabeli wyjątków w .text i wykryte bezpośrednie cele, do 1024 instrukcji na jednostkę. Pole lowered oznacza wygenerowanie C. directDependenciesMet wymaga również dostępności wszystkich wykrytych zależności bezpośrednich. Nadal mogą brakować dynamicznych celów. Tryb modułowy odrzuca nierozwiązane importy. Skan nie obejmuje punktu wejścia poza .text.
+
+Poniższy przykład używa lokalnego LLVM z ld64.lld oraz Zig. Archiwum obejmuje cały zbiór directDependenciesMet, a test po linkowaniu sprawdza tylko próbkę. Budowa może wymagać kilku GB miejsca. Każdy nowy przebieg wymaga świeżych nazw katalogów. Wszystkie dane pochodne pozostają w .local.
+
+```powershell
+$env:AOT_LD64 = 'C:\Program Files\LLVM\bin\ld64.lld.exe'
+python aot/module_scan.py $exe modulA --batch 128 --verify
+python aot/virtual_cases.py $exe modulA wirtualneA --viable-only
+python aot/archive_aot.py $exe modulA archiwumA --clang 'C:\Program Files\LLVM\bin\clang.exe'
+python aot/check_archive.py archiwumA modulA --linker $env:AOT_LD64
+python aot/check_archive.py archiwumA wirtualneA --linker $env:AOT_LD64
+```
+
+Test virtual_cases łączy wybrane fragmenty kodu z syntetycznymi obiektami i wskaźnikami w .rdata. Sprawdza osiągnięcie oczekiwanego celu w emulatorze x86-64 oraz zgodność stanu z ARM64. Dobór obiektów i metod nie odtwarza rzeczywistej sesji gry.
+
 ### Autorskie testy instrukcji
 
 Na Windows x64 z AVX można zweryfikować 30 operacji zamiany kolejności elementów SSE także na fizycznym procesorze. Unicorn 2.1.4 w tym środowisku zmieniał nieużywaną górną połowę YMM w wybranych operacjach legacy SSE. Opcja --native-sse działa tylko z autorskimi testami isa_cases.py i sprawdza dolne 128 bitów również względem emulatora. Nie wykonuje natywnie żadnych instrukcji z gry.
@@ -55,7 +74,7 @@ W testach rzeczywistych plików PE znana rozbieżność SSE pozostaje nierozstrz
 ```powershell
 python aot/isa_cases.py
 .\.tools\ziglang\zig.exe cc -target aarch64-ios -O1 -g0 -ffp-contract=off -ffreestanding -fno-stack-protector -fno-vectorize -fno-slp-vectorize -c .local/isa/blocks.c -o .local/isa/blocks.o
-python aot/compare_regions.py --profile isa --pattern aligned --native-sse
+python aot/compare_regions.py --profile isa --pattern aligned --native-sse --linker 'C:\Program Files\LLVM\bin\ld64.lld.exe'
 ```
 
 ## Wcześniejsze narzędzia analizy AOT

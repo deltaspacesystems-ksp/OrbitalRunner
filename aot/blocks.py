@@ -226,11 +226,16 @@ def compile_body(raw,name,base=0x1000,imports=None,*,regions=None,targets=None,r
         if i.rflags_read & RflagsBits.OF:lines.insert(0,'if(no_of)return 0;')
         if i.rflags_modified & RflagsBits.OF:
             lines.insert(0,'no_of=1;' if i.rflags_undefined & RflagsBits.OF else 'no_of=0;')
+        zs=RflagsBits.ZF|RflagsBits.SF
+        if i.rflags_modified & zs:
+            require(i.rflags_modified & zs==zs)
+            lines.insert(0,'no_zs=1;' if i.rflags_undefined & zs else 'no_zs=0;')
+        if i.rflags_read & zs:lines.insert(0,'if(no_zs)return 0;')
         blocks[pc]=lines
     if module is not None:
         return module.emit(name,entry,blocks,returns)
     body=[f'__attribute__((noinline)) int {name}(Guest *g){{',
-          'U *r=g->r,depth=0,ret;W no_of=0;']
+          'U *r=g->r,depth=0,ret;W no_of=0,no_zs=0;']
     for pc,lines in blocks.items():
         body.extend([f'L{pc}: {{if(!g->budget)return 0;g->budget--;',*lines,'}'])
     body+=['leave: if(!depth)return 1;', 'if(!valid(g,r[4],8))return 0;',

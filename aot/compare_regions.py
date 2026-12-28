@@ -13,11 +13,26 @@ indirect='--indirect' in sys.argv
 linked=indirect or '--linked' in sys.argv
 stem='indirect' if indirect else 'linked' if linked else 'blocks'
 prefix='link' if linked else 'block'
-obj=lief.parse(str(out/(stem+'.o')))
+archive='--archive' in sys.argv
+if archive:
+    if not profile or linked:raise ValueError('Use a module profile')
+    from graph import check_tag
+    directory=check_tag(sys.argv[sys.argv.index('--archive')+1])
+    if json.loads((directory/'manifest.json').read_text())['sha']!=json.loads((out/'profile.json').read_text())['sha']:
+        raise ValueError('Archive and sample are from different images')
+linked_image=archive or '--linker' in sys.argv
+binary=directory/'link-test.dylib' if archive else out/(stem+'.o')
+if linked_image and not archive:
+    import subprocess
+    dest=out/(stem+'.dylib')
+    subprocess.run([sys.argv[sys.argv.index('--linker')+1],'-arch','arm64','-platform_version','ios',
+                    '17.0','17.0','-dylib',str(binary),'-o',str(dest)],check=True)
+    binary=dest
+obj=lief.parse(str(binary))
 section=obj.get_section('__text')
 # Resolve only local branch relocations inside this object's text section.
 # No external functions or system libraries are called by the emulators.
-text=bytearray(section.content)
+text=None if linked_image else bytearray(section.content)
 for rel in section.relocations:
     if rel.type.name!='BRANCH26' or not rel.has_symbol or rel.symbol.numberof_sections!=1:
         raise ValueError(f'Unsupported relocation: {rel}')
@@ -37,8 +52,23 @@ assert len(bodies)==len(blocks)
 arm,mem,state,stop=0x100000,0x500000,0x700000,0x780000
 a=u.Uc(u.UC_ARCH_ARM64,u.UC_MODE_ARM)
 x=u.Uc(u.UC_ARCH_X86,u.UC_MODE_64)
-a.mem_map(arm,0x400000)
-a.mem_write(arm,bytes(text))
+if linked_image:
+    seg=obj.get_segment('__TEXT')
+    if seg.virtual_address or any(s.name not in ('__TEXT','__LINKEDIT') for s in obj.segments):
+        raise ValueError('Expected position independent code with no external data')
+    arm=0x300000000
+    # A linked module can be hundreds of MB. Fetch only pages visited by tests.
+    contents=seg.content
+    def page(cpu,access,addr,n,value,user):
+        off=(addr-arm)&~4095
+        if not 0<=off<len(contents):return False
+        cpu.mem_map(arm+off,4096,u.UC_PROT_READ|u.UC_PROT_EXEC)
+        cpu.mem_write(arm+off,bytes(contents[off:off+4096]))
+        return True
+    a.hook_add(u.UC_HOOK_MEM_READ_UNMAPPED|u.UC_HOOK_MEM_FETCH_UNMAPPED,page)
+else:
+    a.mem_map(arm,(len(text)+4095)&~4095)
+    a.mem_write(arm,bytes(text))
 a.mem_map(state,0x100000)
 size=0x4000
 for cpu in (a,x):cpu.mem_map(mem,size)
@@ -63,7 +93,8 @@ if pattern=='pointers':ref=struct.pack('<Q',mem+size//2)*(size//8)
 if pattern=='zero':ref=bytes(size)
 vec=bytes(512)
 def visit(cpu,addr,n,_):
-    global depth,finished,undefined_of,legacy_only
+    global depth,finished,undefined_of,undefined_zs,legacy_only,hit_target
+    if addr==expected_target:hit_target=True
     if watch_flags or watch_vectors:
         op=Decoder(64,bytes(cpu.mem_read(addr,n))).decode()
         if op.encoding!=EncodingKind.LEGACY:legacy_only=False
@@ -71,6 +102,8 @@ def visit(cpu,addr,n,_):
             shuffled.add(op.op0_register-R.XMM0)
         if op.rflags_modified & RflagsBits.OF:
             undefined_of=bool(op.rflags_undefined & RflagsBits.OF)
+        if op.rflags_modified & (RflagsBits.ZF|RflagsBits.SF):
+            undefined_zs=bool(op.rflags_undefined & (RflagsBits.ZF|RflagsBits.SF))
     if n==1 and cpu.mem_read(addr,1)==b'\xc3':
         if not depth:
             finished=True
@@ -88,6 +121,7 @@ if '--native-sse' in sys.argv:
     if out!=Path('.local/isa') or not profile:raise ValueError('Only for original fixtures')
     from native_sse import build
     native=build()
+original_ref=ref
 for (rva,raw),body in zip(blocks.items(),bodies):
     if 'win_' in body:
         imports+=1
@@ -103,6 +137,13 @@ for (rva,raw),body in zip(blocks.items(),bodies):
     if pattern!='random':
         inputs=[mem+0x2000+16*j for j in range(len(regs))]
     inputs[4]=mem+0x2000
+    expected_target=None
+    hit_target=False
+    if profile and isinstance(raw,dict) and 'table' in raw:
+        seed=bytearray(original_ref)
+        struct.pack_into('<Q',seed,inputs[1]-mem,raw['table'])
+        ref=bytes(seed)
+        expected_target=raw['target']
     if indirect:
         target=0x147f00000
         if is_mem:
@@ -121,27 +162,31 @@ for (rva,raw),body in zip(blocks.items(),bodies):
     a.reg_write(A.UC_ARM64_REG_X0,state)
     a.reg_write(A.UC_ARM64_REG_LR,stop)
     a.reg_write(A.UC_ARM64_REG_SP,stop-16)
-    a.emu_start(arm+symbols['_'+prefix+rva],stop,count=50000)
-    assert a.reg_read(A.UC_ARM64_REG_PC)==stop
+    if archive:a.reg_write(A.UC_ARM64_REG_X1,entry)
+    a.emu_start(arm+symbols['_run_module' if archive else '_'+prefix+rva],stop,count=2000000 if archive else 50000)
+    assert a.reg_read(A.UC_ARM64_REG_PC)==stop,rva
     if not a.reg_read(A.UC_ARM64_REG_X0):
         skipped+=1
         continue
     watch_vectors='g->v[' in body
     legacy_only=True
     shuffled=set()
-    watch_flags="no_of=1;" in body
+    watch_flags="no_of=1;" in body or "no_zs=1;" in body
+    undefined_zs=False
     undefined_of=False
     depth=0
     finished=False
     x.emu_start(entry,stop,count=1001)
     assert finished, rva
+    assert expected_target is None or hit_target,('missing target',rva)
     assert a.mem_read(state,128)==struct.pack('<16Q',*(x.reg_read(r) for r in regs)),('regs',rva)
     assert a.mem_read(mem,size)==x.mem_read(mem,size),('memory',rva)
     flags=x.reg_read(X.UC_X86_REG_EFLAGS)
     got=struct.unpack('<4I',a.mem_read(state+640+24,16))
     want=tuple((flags>>k)&1 for k in (6,7,0,11))
     compare=3 if undefined_of else 4
-    assert got[:compare]==want[:compare],('flags',rva,got,want)
+    first=2 if undefined_zs else 0
+    assert got[first:compare]==want[first:compare],('flags',rva,got,want)
     partial=False
     if watch_vectors:
         for j in range(16):
@@ -168,6 +213,9 @@ for (rva,raw),body in zip(blocks.items(),bodies):
     ok+=1
     passes.append(rva)
 if profile:
+    if archive:
+        out=directory/out.name
+        out.mkdir(exist_ok=True)
     (out/('uncertain-'+pattern+'.json')).write_text(json.dumps(uncertain))
     (out/('passed-'+pattern+'.json')).write_text(json.dumps(passes))
 if native:print('Native SSE comparisons:',native_count)

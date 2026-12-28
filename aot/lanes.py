@@ -2,32 +2,69 @@
 from iced_x86 import Code, Register as R, OpKind as K
 from lift import address,require
 FLOAT_OP={Code.MULSS_XMM_XMMM32:'*',Code.ADDSS_XMM_XMMM32:'+',Code.SUBSS_XMM_XMMM32:'-'}
+FLOAT_OP.update({Code.DIVSS_XMM_XMMM32:'/',Code.SQRTSS_XMM_XMMM32:'sqrt',
+                 Code.MINSS_XMM_XMMM32:'<',Code.MAXSS_XMM_XMMM32:'>'})
 PERMUTE={
     Code.UNPCKLPS_XMM_XMMM128:(0,4,1,5),Code.UNPCKHPS_XMM_XMMM128:(2,6,3,7),
     Code.UNPCKLPD_XMM_XMMM128:(0,1,4,5),Code.UNPCKHPD_XMM_XMMM128:(2,3,6,7)
 }
 SHUF=Code.SHUFPS_XMM_XMMM128_IMM8
 PSHUF=Code.PSHUFD_XMM_XMMM128_IMM8
-LANES=set(FLOAT_OP)|set(PERMUTE)|{SHUF,PSHUF}
+COMPARE={Code.COMISS_XMM_XMMM32:4,Code.UCOMISS_XMM_XMMM32:4,
+         Code.COMISD_XMM_XMMM64:8,Code.UCOMISD_XMM_XMMM64:8}
+TO_XMM={Code.MOVD_XMM_RM32:4,Code.MOVQ_XMM_RM64:8,Code.MOVQ_XMM_XMMM64:8}
+FROM_XMM={Code.MOVD_RM32_XMM:4,Code.MOVQ_RM64_XMM:8,Code.MOVQ_XMMM64_XMM:8}
+LANES=set(FLOAT_OP)|set(PERMUTE)|{SHUF,PSHUF}|set(COMPARE)|set(TO_XMM)|set(FROM_XMM)
+
+def transfer(i):
+    from integer import operand
+    width=(TO_XMM if i.code in TO_XMM else FROM_XMM)[i.code]
+    lines=['U bits=0;']
+    if i.op1_kind==K.MEMORY:
+        lines.append(f'const B *p=readable(g,{address(i)},{width});if(!p)return 0;__builtin_memcpy(&bits,p,{width});')
+    elif R.XMM0<=i.op1_register<=R.XMM15:
+        lines.append(f'__builtin_memcpy(&bits,&g->v[{i.op1_register-R.XMM0}][0],{width});')
+    else:lines.append('bits='+operand(i.op1_register)[1]+';')
+    if i.op0_kind==K.MEMORY:
+        lines.append(f'U p={address(i)};if(!valid(g,p,{width}))return 0;write_le(g,p,bits,{width});')
+    elif R.XMM0<=i.op0_register<=R.XMM15:
+        dst=i.op0_register-R.XMM0
+        lines.append(f'g->v[{dst}][0]=(V){{(W)bits,(W)(bits>>32),0,0}};')
+    else:lines.append(operand(i.op0_register)[2]('bits'))
+    return lines
 
 def lanes(i):
+    if i.code in TO_XMM or i.code in FROM_XMM:return transfer(i)
     dst=i.op0_register-R.XMM0
     require(0<=dst<16)
     fp=i.code in FLOAT_OP
     lines=[f'V a=g->v[{dst}][0],b={{0}};']
     if i.op1_kind==K.MEMORY:
-        n=4 if fp else 16
+        n=COMPARE.get(i.code,4 if fp else 16)
         lines.append(f'U p={address(i)};const B *src=readable(g,p,{n});if(!src)return 0;')
-        if not fp:lines.append('if(p&15)return 0;')
+        if n==16:lines.append('if(p&15)return 0;')
         lines.append(f'__builtin_memcpy(&b,src,{n});')
     else:
         src=i.op1_register-R.XMM0
         require(0<=src<16)
         lines.append(f'b=g->v[{src}][0];')
+    if i.code in COMPARE:
+        n=COMPARE[i.code]
+        t='float' if n==4 else 'double'
+        return lines+[f'{t} x,y;__builtin_memcpy(&x,&a,{n});__builtin_memcpy(&y,&b,{n});',
+                      'if(__builtin_isnan(x)||__builtin_isnan(y))return 0;',
+                      'g->z=x==y;g->c=x<y;g->o=g->s=0;']
     if fp:
         # MXCSR traps, non-finite operands and NaN payload selection not modeled.
-        lines.append('if((a[0]&0x7f800000u)==0x7f800000u||(b[0]&0x7f800000u)==0x7f800000u)return 0;')
-        lines.append(f'float v=((F)a)[0]{FLOAT_OP[i.code]}((F)b)[0];')
+        op=FLOAT_OP[i.code]
+        lines.append('float x=((F)a)[0],y=((F)b)[0];if(!__builtin_isfinite(y))return 0;')
+        if op=='sqrt':
+            lines.append('if(y<0)return 0;float v=__builtin_sqrtf(y);')
+        else:
+            lines.append('if(!__builtin_isfinite(x))return 0;')
+            if op=='/':lines.append('if(y==0)return 0;')
+            if op in ('<','>'):lines.append(f'float v=x{op}y?x:y;')
+            else:lines.append(f'float v=x{op}y;')
         lines.append(f'__builtin_memcpy(&g->v[{dst}][0],&v,4);')
         return lines
     if i.code in (SHUF,PSHUF):

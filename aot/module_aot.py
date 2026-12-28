@@ -15,10 +15,10 @@ class Unit:
         lines.append('return 0;')
         for pc,ops in blocks.items():
             lines.extend([f'L{pc}: {{if(!g->budget)return 0;g->budget--;',*ops,'}'])
-        return '\n'.join(lines+['}','']).replace('no_of','f->no_of')
+        return '\n'.join(lines+['}','']).replace('no_of','f->no_of').replace('no_zs','f->no_zs')
 
 PRELUDE="""
-typedef struct {U next,resume; W no_of;} Flight;
+typedef struct {U next,resume; W no_of,no_zs;} Flight;
 typedef struct {U caller,pc;} Continuation;
 """
 # Status 0 rejects, 1 returns, 2 calls and 3 tail-jumps. No host recursion.
@@ -69,7 +69,9 @@ def fixture():
            0x3000:'e8fb0f0000 c3',0x4000:'41ffe0',0x5000:'b815000000 c3',
            0x6000:'ff15fa0f0000 c3',0x8000:'48c7042400100000 c3',
            0x9000:'ffd1 c3',0xa000:'48d1e0 c3',0xb000:'48c1e002 ffd1 7001 c3 c3',
-           0xc000:'c3',0xd000:'488d044d08000000 c3'}
+           0xc000:'c3',0xd000:'488d044d08000000 c3',
+           0xe000:'48f7e2 c3',0xe100:'ffd1 7401 c3 c3',
+           0xe200:'486bc002 4819d2 4883d000 c3'}
     units={pc:compile_body(bytes.fromhex(code),f'unit{pc}',pc,module=Unit(codes))
            for pc,code in codes.items()}
     return '\n'.join(link(units))+"""
@@ -91,6 +93,10 @@ static int module_test(void){
     if(run_module(&g,0xb000))return 0;
     r[1]=0xa000;
     if(!run_module(&g,0xb000))return 0;
+    r[1]=0xe000;r[0]=~0ULL;r[2]=2;
+    if(run_module(&g,0xe100)||r[2]!=1||r[0]!=~1ULL||!g.c)return 0;
+    r[0]=0x4000000000000000ULL;
+    if(!run_module(&g,0xe200)||r[2]!=~0ULL||r[0]!=0x8000000000000001ULL)return 0;
     r[1]=0x9000;g.budget=1000;
     if(run_module(&g,0x9000)||r[4]!=0x10800)return 0;
     r[8]=0x4000;g.budget=12;

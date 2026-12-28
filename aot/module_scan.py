@@ -97,6 +97,10 @@ if __name__=='__main__':
     cli.add_argument('exe',type=Path)
     cli.add_argument('tag')
     cli.add_argument('--batch',type=int,default=128,help='0 emits all units with direct dependencies satisfied')
+    cli.add_argument('--verify',action='store_true',help='Compile the sample and compare four data patterns')
     args=cli.parse_args()
     if args.batch<0:cli.error('Batch must be nonnegative')
     scan(args.exe,args.tag,args.batch)
+    if args.verify:
+        from cycle import verify
+        verify(args.tag)

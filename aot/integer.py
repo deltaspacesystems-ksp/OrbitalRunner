@@ -29,8 +29,56 @@ def conditions(table,prefix):
 def flag_expr(condition):
     return ''.join('g->'+ch if ch in 'zcso' else ch for ch in condition)
 
+def multiply(i):
+    """Signed two/three-operand IMUL and full-width RDX:RAX products."""
+    out=[]
+    pos=0 if i.op_count==1 else 1
+    if i.op_kind(pos)==K.MEMORY:
+        width=MemorySizeExt.size(i.memory_size)
+        src=load(out,address(i),width)
+    else:
+        width,src,_=operand(i.op_register(pos))
+    require(width in (4,8))
+    t=TYPES[width]
+    bits=8*width
+    if pos==0:
+        lhs='r[0]'
+    else:
+        w,lhs,put=operand(i.op0_register)
+        require(w==width and i.mnemonic==M.IMUL)
+        if i.op_count==3:lhs=f'{i.immediate(2)}ULL'
+    out.append(f'{t} a=({t})({lhs}),b=({t})({src});')
+    if i.mnemonic==M.IMUL:
+        signed='int' if width==4 else 'long long'
+        out.extend([f'__int128 p=(__int128)({signed})a*({signed})b;',
+                    f'g->c=g->o=p!=(__int128)({signed})p;'])
+    else:
+        out.extend(['unsigned __int128 p=(unsigned __int128)a*b;',
+                    f'g->c=g->o=(p>>{bits})!=0;'])
+    if pos==0:
+        out.append(f'r[0]=({t})p;r[2]=({t})((unsigned __int128)p>>{bits});')
+    else:out.append(put('p'))
+    return out
+
 def integer(i,cmov,setcc):
     m=i.mnemonic
+    if m in (M.IMUL,M.MUL):return multiply(i)
+    if m in (M.ADC,M.SBB):
+        require(i.op0_kind==K.REGISTER)
+        w,old,put=operand(i.op0_register)
+        out=[]
+        if i.op1_kind==K.REGISTER:_,src,_=operand(i.op1_register)
+        elif i.op1_kind==K.MEMORY:src=load(out,address(i),w)
+        else:
+            require(i.op1_kind in IMMEDIATES)
+            src=f'{i.immediate(1)}ULL'
+        t=TYPES[w]
+        op='-' if m==M.SBB else '+'
+        carry='a<b||(a==b&&cin)' if m==M.SBB else 'v<a||(v==a&&cin)'
+        mask='(a^b)' if m==M.SBB else '(~(a^b))'
+        n=w*8-1
+        return out+[f'{t} a=({t})({old}),b=({t})({src}),cin=g->c,v=({t})(a{op}b{op}cin);',
+                    f'g->c={carry};g->o=({mask}&(a^v))>>{n};g->z=!v;g->s=v>>{n};',put('v')]
     require(m in OPS or m in (M.MOV,M.LEA,M.MOVSX,M.MOVSXD,M.MOVZX,M.CMP,M.TEST) or
             m in UNARY or m in setcc or m in cmov)
     out=[]

@@ -4,6 +4,24 @@ import struct,json
 from blocks import compile_body, HEADER
 
 def cases():
+    for op in ('51','5d','5e','5f'):
+        for val in (0x3f800000,0x40000000,0x40800000,0x3e000000):
+            yield bytes.fromhex('b8000080bf 660f6ec0 b8')+struct.pack('<I',val)+bytes.fromhex('660f6ec8 f30f'+op+'c1 c3')
+    for op in ('660f6ec0','660f7ec0','66480f6ec0','66480f7ec0','f30f7ec1','660fd6c1',
+               '660f6e01','660f7e01','66480f6e01','66480f7e01','f30f7e01','660fd601'):
+        yield bytes.fromhex(op+' c3')
+    for prefix in ('','66'):
+        for cmp in ('0f2e','0f2f'):
+            for value in (0,0x8000000000000000,0xbff00000bf800000,0x3ff000003f800000):
+                yield b'\x48\xb8'+struct.pack('<Q',value)+bytes.fromhex('66480f6ec0 0f57c9 '+prefix+cmp+'c1 c3')
+    for rex in ('','48'):
+        for val in (0,1,0x80000000,0x7fffffffffffffff,0x8000000000000000,0xffffffffffffffff):
+            for other in (0,1,2,0xffffffffffffffff):
+                init=b'\x48\xb8'+struct.pack('<Q',val)+b'\x48\xba'+struct.pack('<Q',other)
+                for code in ('0fafc2','6bc2fe','69c201000080','f7e2','f7ea','0faf01'):
+                    yield init+bytes.fromhex(rex+code+'c3')
+                for code in ('19d0','11d0','19c0','83d0ff','83d8ff'):
+                    yield init+bytes.fromhex('4839d0'+rex+code+'c3')
     for rex in (b'',b'\x48'):
         for op in [0xc0,0xc8,0xe0,0xe8,0xf8]:
             for n in (0,1,2,7,31,32,33,63,64,255):

@@ -41,8 +41,9 @@ def verify(tag):
     uncertain=set()
     counts={}
     entries=set(json.loads((out/'regions.txt').read_text()))
+    linker=['--linker',os.environ['AOT_LD64']] if 'AOT_LD64' in os.environ else []
     for pattern in ('random','pointers','aligned','zero'):
-        subprocess.run([sys.executable,'aot/compare_regions.py','--profile',tag,'--pattern',pattern],check=True)
+        subprocess.run([sys.executable,'aot/compare_regions.py','--profile',tag,'--pattern',pattern,*linker],check=True)
         results=set(json.loads((out/('passed-'+pattern+'.json')).read_text()))
         if not results<=entries:raise ValueError('Unexpected comparison output')
         counts[pattern]=len(results)
