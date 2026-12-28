@@ -26,7 +26,7 @@ def transfer(i):
         lines.append(f'__builtin_memcpy(&bits,&g->v[{i.op1_register-R.XMM0}][0],{width});')
     else:lines.append('bits='+operand(i.op1_register)[1]+';')
     if i.op0_kind==K.MEMORY:
-        lines.append(f'U p={address(i)};if(!valid(g,p,{width}))return 0;write_le(g,p,bits,{width});')
+        lines.append(f'if(!store_guest(g,{address(i)},bits,{width}))return 0;')
     elif R.XMM0<=i.op0_register<=R.XMM15:
         dst=i.op0_register-R.XMM0
         lines.append(f'g->v[{dst}][0]=(V){{(W)bits,(W)(bits>>32),0,0}};')

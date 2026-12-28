@@ -25,10 +25,16 @@ def import_table(pe):
             for attr in ('DIRECTORY_ENTRY_IMPORT','DIRECTORY_ENTRY_DELAY_IMPORT')
             for dll in getattr(pe,attr,[]) for i in dll.imports}
 
-def module_import(unit,i):
+def module_import(unit,i,returns):
     slot=i.ip_rel_memory_address
     symbol=unit.iat.get(slot,'') if isinstance(unit.iat,dict) else ''
     dll,_,fn=symbol.partition('!')
+    if dll in ('api-ms-win-crt-runtime-l1-1-0.dll','ucrtbase.dll') and fn in ('_initterm','_initterm_e'):
+        resume=i.next_ip if i.mnemonic==M.CALL else 0
+        if resume:returns.add(resume)
+        unit.imports.add(symbol)
+        unit.indirect.add(i.ip)
+        return [f'g->imported=1;f->resume={resume}ULL;return {5 if fn=="_initterm_e" else 4};']
     if dll=='kernel32.dll' and fn in HOST_SERVICES:
         call=f'g->service && g->service(g,{HOST_SERVICES.index(fn)+1})'
     elif fn in IMPORTS.get(dll,()) or (dll=='kernel32.dll' and fn=='InitializeSListHead'):
@@ -75,12 +81,12 @@ def move_vector(i):
     if store or load:
         require(MemorySizeExt.size(i.memory_size)==w)
         out.append(f'U p={address(i)};')
-        if store: out.append(f'if(!valid(g,p,{w}))return 0;')
+        if store: out.append(f'B *dst=writable(g,p,{w});if(!dst)return 0;')
         else: out.append(f'const B *src=readable(g,p,{w});if(!src)return 0;')
         if VMOVE[i.mnemonic]:out.append(f'if(p%{w})return 0;')
         for h in range(w//16):
             val=f'&g->v[{idx}][{h}]'
-            ptr=f'g->mem+(p-g->base)+{h*16}' if store else f'src+{h*16}'
+            ptr=f'dst+{h*16}' if store else f'src+{h*16}'
             dst,src=(ptr,val) if store else (val,ptr)
             out.append(f'__builtin_memcpy({dst},{src},16);')
     else:
@@ -119,8 +125,8 @@ def move_lane(i):
     if i.op0_kind==K.MEMORY:
         src=i.op1_register-R.XMM0
         require(0<=src<16)
-        return [f'U p={address(i)};if(!valid(g,p,{width}))return 0;',
-                f'__builtin_memcpy(g->mem+(p-g->base),&g->v[{src}][0],{width});']
+        return [f'B *dst=writable(g,{address(i)},{width});if(!dst)return 0;',
+                f'__builtin_memcpy(dst,&g->v[{src}][0],{width});']
     dst=i.op0_register-R.XMM0
     require(0<=dst<16)
     if i.op1_kind==K.MEMORY:
@@ -197,7 +203,7 @@ def compile_body(raw,name,base=0x1000,imports=None,*,regions=None,targets=None,r
             require(i.len==1)
             lines=['goto leave;'] if module is None else ['return 1;']
         elif module is not None and m in (M.CALL,M.JMP) and i.is_ip_rel_memory_operand and i.ip_rel_memory_address in module.iat:
-            lines=module_import(module,i)
+            lines=module_import(module,i,returns)
         elif module is not None and m in (M.CALL,M.JMP) and (
                 i.op0_kind!=K.NEAR_BRANCH64 or m==M.CALL or i.near_branch_target in module.roots):
             if i.op0_kind==K.NEAR_BRANCH64:

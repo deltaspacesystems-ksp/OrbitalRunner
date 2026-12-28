@@ -5,6 +5,7 @@ from pathlib import Path
 import pefile
 from iced_x86 import Decoder
 from graph import CODES
+from constructors import constructors
 from module_aot import Unit,compile_body,Unsupported
 
 def inspect(path):
@@ -22,6 +23,8 @@ def inspect(path):
         return result
     data=section.get_data()[:section.Misc_VirtualSize]
     start=base+section.VirtualAddress
+    arrays=constructors(data,start,pe.get_memory_mapped_image(),base,slots)
+    callbacks=set()
     table=pe.OPTIONAL_HEADER.DATA_DIRECTORY[3]
     roots={base+a for a,b,_ in struct.iter_unpack('<III',pe.get_data(table.VirtualAddress,table.Size))
            if start<=base+a<base+b<=start+len(data)}
@@ -50,10 +53,14 @@ def inspect(path):
             failures[why]+=1
         bound.update(unit.imports)
         sites.update(unit.indirect)
+        for site in arrays.keys()&trace.keys():
+            callbacks.update(arrays[site][1])
+            unit.direct.update(arrays[site][1])
         for target in sorted(unit.direct-seen):
             pending.append(target)
             seen.add(target)
-    result.update(lowered=accepted,indirectSites=len(sites),boundImports=bound,firstFailures=failures,pending=len(pending))
+    result.update(lowered=accepted,indirectSites=len(sites),boundImports=bound,firstFailures=failures,
+                  pending=len(pending),crtTables=len(arrays),crtTargetsReached=len(callbacks))
     return result
 
 if __name__=='__main__':

@@ -65,6 +65,22 @@ python aot/check_archive.py archiwumA wirtualneA --linker $env:AOT_LD64
 
 Test virtual_cases łączy wybrane fragmenty kodu z syntetycznymi obiektami i wskaźnikami w .rdata. Sprawdza osiągnięcie oczekiwanego celu w emulatorze x86-64 oraz zgodność stanu z ARM64. Dobór obiektów i metod nie odtwarza rzeczywistej sesji gry.
 
+### Inicjalizacja bibliotek
+
+Skaner rozpoznaje importy zwykłe i opóźnione. Dla statycznych wywołań przez IAT moduł korzysta z ograniczonej listy implementacji Win32 i CRT. Funkcje zegara, procesu, wątków, TLS i sterty wymagają podłączonego środowiska hosta. Próba bez wymaganej usługi kończy się błędem. Porównanie pojedynczych fragmentów pomija próby, które wywołały import, i raportuje je jako imports excluded. Osobne testy usług w launcherze używają własnych danych.
+
+Audyt startu śledzi wykryte zależności w .text i zgłasza pierwszą przeszkodę w każdej jednostce. Obsługuje tablice konstruktorów podane przez parę instrukcji LEA względem RIP. Wykryte adresy są kandydatami do kompilacji. Audyt nie potwierdza faktycznego wykonania ścieżki.
+
+```powershell
+$env:AOT_LD64 = 'C:\Program Files\LLVM\bin\ld64.lld.exe'
+$env:AOT_CLANG = 'C:\Program Files\LLVM\bin\clang.exe'
+python aot/module_smoke.py
+python aot/startup_audit.py $exe $dll
+python aot/check_constructors.py $dll testCRT1
+```
+
+W ostatniej komendzie wskaż plik PhysX3Common_x64.dll jako $dll. Test wymaga jednej niepustej tablicy _initterm z samodzielnymi funkcjami. Uruchamia je w dwóch emulatorach z prywatną kopią .data. Sprawdza kolejność wywołań ARM64 oraz wszystkie bajty końcowej .data względem x86-64. Nie uruchamia DllMain ani procesu gry. Testy _initterm_e, w tym zatrzymanie po błędzie, korzystają z własnych przykładów.
+
 ### Autorskie testy instrukcji
 
 Na Windows x64 z AVX można zweryfikować 30 operacji zamiany kolejności elementów SSE także na fizycznym procesorze. Unicorn 2.1.4 w tym środowisku zmieniał nieużywaną górną połowę YMM w wybranych operacjach legacy SSE. Opcja --native-sse działa tylko z autorskimi testami isa_cases.py i sprawdza dolne 128 bitów również względem emulatora. Nie wykonuje natywnie żadnych instrukcji z gry.

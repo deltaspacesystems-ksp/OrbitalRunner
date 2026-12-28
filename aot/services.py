@@ -9,19 +9,19 @@ def emit():
 static int win_GetCurrentProcessId(Guest *g){g->r[0]=(W)getpid();return 1;}
 static int win_GetSystemTimeAsFileTime(Guest *g){
     struct timespec t;
-    if(!valid(g,g->r[1],8)||clock_gettime(CLOCK_REALTIME,&t))return 0;
+    if(clock_gettime(CLOCK_REALTIME,&t))return 0;
     U value=((U)t.tv_sec+11644473600ULL)*10000000ULL+(U)t.tv_nsec/100;
-    write_le(g,g->r[1],value,8);return 1;
+    return store_guest(g,g->r[1],value,8);
 }
 static int win_QueryPerformanceCounter(Guest *g){
     struct timespec t;
-    if(!valid(g,g->r[1],8)||clock_gettime(CLOCK_MONOTONIC,&t))return 0;
-    write_le(g,g->r[1],(U)t.tv_sec*1000000000ULL+(U)t.tv_nsec,8);
+    if(clock_gettime(CLOCK_MONOTONIC,&t))return 0;
+    if(!store_guest(g,g->r[1],(U)t.tv_sec*1000000000ULL+(U)t.tv_nsec,8))return 0;
     g->r[0]=1;return 1;
 }
 static int win_QueryPerformanceFrequency(Guest *g){
-    if(!valid(g,g->r[1],8))return 0;
-    write_le(g,g->r[1],1000000000ULL,8);g->r[0]=1;return 1;
+    if(!store_guest(g,g->r[1],1000000000ULL,8))return 0;
+    g->r[0]=1;return 1;
 }
 static int host_service(Guest *g,W id){
     switch(id){

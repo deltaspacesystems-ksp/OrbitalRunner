@@ -21,15 +21,64 @@ class Unit:
 PRELUDE="""
 typedef struct {U next,resume; W no_of,no_zs;} Flight;
 typedef struct {U caller,pc;} Continuation;
+typedef struct {U caller,pc,sp,depth,cursor,end;W check;} Initializers;
 """
-# Status 0 rejects, 1 returns, 2 calls and 3 tail-jumps. No host recursion.
+# Status 4/5 runs CRT constructor arrays, with 5 stopping at a nonzero result.
 LOOP="""
     Flight f={0};
     Continuation stack[256];
-    U depth=0,resume=0;
+    Initializers init[16];
+    U depth=0,resume=0,count=0;
     for(;;){
         int status=step_unit(g,&f,entry,resume);
         if(status==0)return 0;
+process_status:
+        if(status==4||status==5){
+            U a=g->r[1],b=g->r[2],sp=g->r[4];
+            if(count==16||b<a||((a|b)&7))return 0;
+            if(f.resume){
+                if(!valid(g,sp-8,8))return 0;
+                write_le(g,sp-8,f.resume,8);
+            }
+            init[count++]=(Initializers){entry,f.resume,sp,depth,a,b,status==5};
+            if(status==5)g->r[0]=0;
+        }else if(status==1&&count&&init[count-1].depth==depth){
+            Initializers *c=&init[count-1];
+            U slot=c->sp-(c->pc?56:48);
+            if(g->r[4]!=slot||!valid(g,slot,8)||read_le(g,slot,8)!=~0ULL)return 0;
+            g->r[4]=c->sp;
+            if(c->check&&(W)g->r[0])c->cursor=c->end;
+            status=c->check?5:4;
+        }
+        if(status==4||status==5){
+            Initializers *c=&init[count-1];
+            U target=0;
+            while(c->cursor<c->end&&!target){
+                if(!g->budget)return 0;
+                g->budget--;
+                const B *ptr=readable(g,c->cursor,8);
+                if(!ptr)return 0;
+                __builtin_memcpy(&target,ptr,8);
+                c->cursor+=8;
+            }
+            if(target){
+                U space=c->pc?56:48;
+                if(!compiled(target)||!valid(g,c->sp-space,space))return 0;
+                g->r[4]=c->sp-space;
+                write_le(g,g->r[4],~0ULL,8);
+                entry=target;resume=0;
+                continue;
+            }
+            if(c->check)g->r[0]=(W)g->r[0];
+            entry=c->caller;resume=c->pc;
+            count--;
+            if(resume){
+                if(read_le(g,c->sp-8,8)!=resume)return 0;
+                continue;
+            }
+            status=1;
+            goto process_status;
+        }
         if(status==1){
             if(!depth)return 1;
             Continuation c=stack[--depth];
@@ -81,6 +130,10 @@ def fixture():
         pc=0xf000+16*n
         imports[pc+8]=('vcruntime140.dll!' if fn=='memcpy' else 'kernel32.dll!')+fn
         codes[pc]='ff2502000000' if n%2 else 'ff1502000000 c3'
+    codes.update({0xf100:'ff1502000000 c3',0xf110:'ff2502000000',
+                  0xf120:'49ffc2 31c0 c3',0xf130:'49ffc2 b807000000 c3',
+                  0xf140:'e8dbffffff c3'})
+    imports.update({0xf108:'ucrtbase.dll!_initterm_e',0xf118:'api-ms-win-crt-runtime-l1-1-0.dll!_initterm'})
     units={pc:compile_body(bytes.fromhex(code),f'unit{pc}',pc,module=Unit(codes,imports))
            for pc,code in codes.items()}
     return '\n'.join(link(units))+"""
@@ -89,6 +142,12 @@ static int module_test(void){
     Guest g={.base=0x10000,.mem=memory,.size=sizeof memory,.budget=500,
              .image=image,.imageBase=0x7000,.imageSize=8};
     U *r=g.r;
+    B globals[4]={0};
+    g.data=globals;g.dataBase=0x7002;g.dataSize=4;
+    if(!store_guest(&g,0x7002,0x1234,2)||globals[0]!=52||globals[1]!=18)return 0;
+    if(store_guest(&g,0x7005,0,2)||readable(&g,0x7001,2)||readable(&g,0x7005,2))return 0;
+    if(writable(&g,0x7000,1)||readable(&g,0x7002,2)!=globals)return 0;
+    g.data=0;g.dataSize=0;
     r[4]=0x11000;r[1]=0x2000;r[2]=g.base;r[8]=0x5000;
     write_le(&g,r[2]+8,0x3000,8);
     if(!run_module(&g,0x1000)||r[0]!=43||r[4]!=0x11000)return 0;
@@ -106,6 +165,17 @@ static int module_test(void){
     if(run_module(&g,0xe100)||r[2]!=1||r[0]!=~1ULL||!g.c)return 0;
     r[0]=0x4000000000000000ULL;
     if(!run_module(&g,0xe200)||r[2]!=~0ULL||r[0]!=0x8000000000000001ULL)return 0;
+    r[1]=g.base;r[2]=g.base;
+    if(!run_module(&g,0xf100)||r[0])return 0;
+    write_le(&g,g.base,0xf140,8);write_le(&g,g.base+8,0,8);
+    write_le(&g,g.base+16,0xf130,8);write_le(&g,g.base+24,0xf120,8);
+    r[2]+=32;
+    if(!run_module(&g,0xf100)||r[0]!=7||r[10]!=2||r[4]!=0x11000)return 0;
+    r[4]-=8;
+    if(!run_module(&g,0xf110)||r[10]!=5||r[4]!=0x10ff8)return 0;
+    r[4]+=8;
+    write_le(&g,g.base,0xf121,8);
+    if(run_module(&g,0xf100)||r[4]!=0x11000)return 0;
     r[1]=0x9000;g.budget=1000;
     if(run_module(&g,0x9000)||r[4]!=0x10800)return 0;
     r[8]=0x4000;g.budget=12;

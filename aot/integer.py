@@ -67,8 +67,8 @@ def integer(i,cmov,setcc):
             w,src,put=operand(i.op1_register)
             require(w==MemorySizeExt.size(i.memory_size) and w in (1,2,4,8))
             t=TYPES[w]
-            return [f'U p={address(i)};if(!valid(g,p,{w})||p%{w})return 0;',
-                    f'B *ptr=g->mem+(p-g->base);if((U)ptr%{w})return 0;',
+            return [f'U p={address(i)};B *ptr=writable(g,p,{w});',
+                    f'if(!ptr||p%{w}||(U)ptr%{w})return 0;',
                     f'{t} old=__atomic_exchange_n(({t}*)ptr,{src},__ATOMIC_SEQ_CST);',put('old')]
         require(i.op0_kind==i.op1_kind==K.REGISTER)
         w,a,put_a=operand(i.op0_register)
@@ -99,9 +99,9 @@ def integer(i,cmov,setcc):
         w=MemorySizeExt.size(i.memory_size)
         require(w in TYPES)
         out.append(f'U p={address(i)};')
-        if m not in (M.CMP,M.TEST):out.append(f'if(!valid(g,p,{w}))return 0;')
+        if m not in (M.CMP,M.TEST):out.append(f'if(!writable(g,p,{w}))return 0;')
         old=load(out,'p',w) if m!=M.MOV and m not in setcc else None
-        def put(v):return f'write_le(g,p,{v},{w});'
+        def put(v):return f'if(!store_guest(g,p,{v},{w}))return 0;'
     else:
         require(i.op0_kind==K.REGISTER)
         w,old,put=operand(i.op0_register)

@@ -4,6 +4,7 @@ from collections import Counter,deque
 from pathlib import Path
 import pefile
 from graph import check_tag,CODES
+from constructors import constructors
 from module_aot import Unit,compile_body,Unsupported,link,HEADER
 
 def scan(path,tag,limit):
@@ -24,8 +25,10 @@ def scan(path,tag,limit):
            if start<=a<b<=end}
     ep=pe.OPTIONAL_HEADER.AddressOfEntryPoint
     if start<=ep<end:roots.add(base+ep)
-    pending=deque(sorted(roots))
-    seen=set(roots)
+    arrays=constructors(text,base+start,image,base,iat)
+    callbacks={pc for _,targets in arrays.values() for pc in targets if base+start<=pc<base+end}
+    seen=roots|callbacks
+    pending=deque(sorted(seen))
     failed=Counter()
     deps={}
     sites=set()
@@ -66,6 +69,7 @@ def scan(path,tag,limit):
                dynamicWithDirectDeps=len(viable&dynamic),staticOnly=len(static),
                entry='outside .text' if base+ep not in roots else 'lowered' if base+ep in deps else 'unsupported')
     stats["withImports"]=len(viable&bound.keys())
+    stats.update(crtTables=len(arrays),crtTargets=len(callbacks),crtViable=len(callbacks&viable))
     print(path.name,stats,failed.most_common(10),flush=True)
     (out/'profile.json').write_text(json.dumps(dict(stats=stats,sha=hashlib.sha256(image).hexdigest(),
         base=base,bound=Counter(sym for pc in viable&bound.keys() for sym in bound[pc]),failed=failed,viable=sorted(viable),dynamic=sorted(dynamic),sites=sorted(sites))))

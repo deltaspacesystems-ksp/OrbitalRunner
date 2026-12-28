@@ -141,7 +141,8 @@ static int win_CreateThread(Guest *g){
         if(w->live)continue;
         w->run=rt->run;
         w->g=(Guest){.base=g->base,.size=g->size,.mem=g->mem,.rt=rt,.budget=100000,.tid=i+2,
-            .image=g->image,.imageBase=g->imageBase,.imageSize=g->imageSize,.service=g->service};
+            .image=g->image,.imageBase=g->imageBase,.imageSize=g->imageSize,.service=g->service,
+            .data=g->data,.dataBase=g->dataBase,.dataSize=g->dataSize};
         w->g.r[1]=g->r[9];
         w->g.r[4]=g->base+HEAP+(i+2)*STACK-72;
         if(!pthread_create(&w->thread,0,worker_main,w)){
