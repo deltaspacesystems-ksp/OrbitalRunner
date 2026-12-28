@@ -3,5 +3,9 @@ int main(void){
     if (!flow_test()) return 2;
     if (!vector_test()) return 3;
     if (!memory_test()) return 4;
+    if (!dispatch_test()) return 5;
+    if (!heap_test()) return 6;
+    for(int i=0;i<32;i++) if (!thread_test()) return 7;
     return 0;
 }
+

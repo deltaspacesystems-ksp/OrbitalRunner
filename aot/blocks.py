@@ -1,5 +1,6 @@
 """Static block compiler. No instruction stream or decoder is shipped on iOS."""
 from pathlib import Path
+from bisect import bisect_right
 from iced_x86 import (Decoder, Register as R, RegisterExt as RE, Mnemonic as M,
                       OpKind as K, MemorySizeExt, EncodingKind)
 from lift import require, Unsupported, reg, address, OPS, IMM
@@ -10,6 +11,9 @@ IMPORTS = {
     'vcruntime140.dll': ('memcpy','memmove','memcmp','memset'),
     'api-ms-win-crt-string-l1-1-0.dll': ('strlen',),
 }
+EXTRA = ('GetProcessHeap','HeapAlloc','HeapFree','VirtualAlloc','VirtualFree',
+         'GetCurrentThreadId','CreateThread','CloseHandle','WaitForSingleObject',
+         'WaitForSingleObjectEx','TlsAlloc','TlsFree','TlsGetValue','TlsSetValue')
 COND = {M.JE:'z', M.JNE:'!z', M.JB:'c', M.JAE:'!c', M.JBE:'c||z',
         M.JA:'!c&&!z', M.JL:'s!=o', M.JGE:'s==o', M.JG:'!z&&s==o',
         M.JLE:'z||s!=o', M.JS:'s', M.JNS:'!s', M.JO:'o', M.JNO:'!o'}
@@ -118,8 +122,14 @@ def scalar(i):
     if m not in (M.CMP,M.TEST): out.append(f'{d}=v;')
     return out
 
-def compile_body(raw,name,base=0x1000,imports=None):
+def compile_body(raw,name,base=0x1000,imports=None,*,regions=None,targets=None,runtime=False):
     """Compile a closed region. Any unrecognised reachable edge rejects the region."""
+    # Branch tables are per instruction address, never host function pointers.
+    parts=dict(regions or {})
+    require(base not in parts)
+    parts[base]=raw
+    starts=sorted(parts)
+    require(all(a+len(parts[a])<=b for a,b in zip(starts,starts[1:])))
     todo=[base]
     blocks={}
     returns=set()
@@ -127,8 +137,10 @@ def compile_body(raw,name,base=0x1000,imports=None):
     while todo:
         pc=todo.pop()
         if pc in blocks: continue
-        require(base<=pc<base+len(raw))
-        i=Decoder(64,raw[pc-base:pc-base+15],ip=pc).decode()
+        start=starts[bisect_right(starts,pc)-1]
+        chunk=parts[start]
+        require(start<=pc<start+len(chunk))
+        i=Decoder(64,chunk[pc-start:pc-start+15],ip=pc).decode()
         require(not i.is_invalid and not i.has_lock_prefix and not i.has_segment_prefix)
         nxt=i.next_ip
         require(used.isdisjoint(range(pc,nxt)))
@@ -138,28 +150,47 @@ def compile_body(raw,name,base=0x1000,imports=None):
         if m==M.RET:
             require(i.len==1)
             lines=['goto leave;']
-        elif m==M.CALL and i.is_ip_rel_memory_operand:
-            dll,fn=(imports or {}).get(i.ip_rel_memory_address,('',''))
-            require(fn in IMPORTS.get(dll.lower(),()))
+        elif m in (M.JMP,M.CALL) and i.is_ip_rel_memory_operand and i.ip_rel_memory_address in (imports or {}):
+            dll,fn=imports[i.ip_rel_memory_address]
+            allowed=IMPORTS.get(dll.lower(),())
+            if runtime and dll.lower()=='kernel32.dll': allowed+=EXTRA
+            require(fn in allowed)
             lines=[f'if(!win_{fn}(g))return 0;']
+            lines.append('goto leave;' if m==M.JMP else f'goto L{nxt};')
         elif m in COND or m in (M.JMP,M.CALL):
-            require(i.op0_kind==K.NEAR_BRANCH64)
-            target=i.near_branch_target
-            todo.append(target)
+            direct=i.op0_kind==K.NEAR_BRANCH64
+            if direct:
+                choices=[i.near_branch_target]
+            else:
+                require(m in (M.CALL,M.JMP))
+                choices=sorted(set((targets or {}).get(pc,())))
+                require(choices and all(v in parts for v in choices))
+                if i.op0_kind==K.REGISTER:
+                    lines.append(f'U dst={reg(i.op0_register)};')
+                else:
+                    require(i.op0_kind==K.MEMORY and MemorySizeExt.size(i.memory_size)==8)
+                    addr=f'{i.ip_rel_memory_address}ULL' if i.is_ip_rel_memory_operand else address(i)
+                    lines.extend([f'U p={addr};if(!valid(g,p,8))return 0;',
+                                  'U dst=read_le(g,p,8);'])
+                lines.append('if('+'&&'.join(f'dst!={v}ULL' for v in choices)+')return 0;')
+            todo.extend(choices)
             if m==M.CALL:
                 returns.add(nxt)
-                lines=['if(!valid(g,r[4]-8,8))return 0;',f'r[4]-=8;write_le(g,r[4],{nxt}ULL,8);depth++;']
+                lines+=['if(!valid(g,r[4]-8,8))return 0;',f'r[4]-=8;write_le(g,r[4],{nxt}ULL,8);depth++;']
             if m in COND:
                 cond=''.join('g->'+ch if ch in 'zcso' else ch for ch in COND[m])
-                lines.append(f'if({cond})goto L{target};')
-            else: lines.append(f'goto L{target};')
+                lines.append(f'if({cond})goto L{choices[0]};')
+            elif direct: lines.append(f'goto L{choices[0]};')
+            else:
+                lines.extend(f'if(dst=={v}ULL)goto L{v};' for v in choices)
+                lines.append('return 0;')
         elif m in VMOVE:
             lines=move_vector(i)
         else:
             lines=vector(i) if m in VECTOR else scalar(i)
         if m not in (M.JMP,M.RET):
             todo.append(nxt)
-            if m!=M.CALL or i.is_ip_rel_memory_operand: lines.append(f'goto L{nxt};')
+            if m!=M.CALL: lines.append(f'goto L{nxt};')
         blocks[pc]=lines
     body=[f'__attribute__((noinline)) int {name}(Guest *g){{',
           'U *r=g->r,depth=0,ret;']

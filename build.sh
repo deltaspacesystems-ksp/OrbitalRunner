@@ -7,7 +7,7 @@ with open('Payload/OrbitalRunner.app/Info.plist','wb') as f:
     plistlib.dump(dict(CFBundleIdentifier='dev.deltaspacesystems.orbitalrunner',
         CFBundleName='OrbitalRunner', CFBundleDisplayName='Orbital Runner',
         CFBundleExecutable='OrbitalRunner', CFBundlePackageType='APPL',
-        CFBundleInfoDictionaryVersion='6.0',CFBundleVersion='4',CFBundleShortVersionString='0.3.1',
+        CFBundleInfoDictionaryVersion='6.0',CFBundleVersion='5',CFBundleShortVersionString='0.4',
         MinimumOSVersion='17.0',UIDeviceFamily=[1],LSRequiresIPhoneOS=True,
         UIFileSharingEnabled=True,LSSupportsOpeningDocumentsInPlace=True,
         UILaunchScreen={},UISupportedInterfaceOrientations=['UIInterfaceOrientationPortrait']),f)

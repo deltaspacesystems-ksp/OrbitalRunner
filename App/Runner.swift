@@ -8,6 +8,7 @@ struct OrbitalRunner: App {
 }
 
 struct Dashboard: View {
+    @State private var runtimeResult = "Testowanie obsługi Windows…"
     @State private var picking = false
     @State private var result = "Wybierz folder ASTRONEER z instalacji Steam."
     @State private var metal = "Trwa test…"
@@ -28,14 +29,21 @@ struct Dashboard: View {
                     Text(flow_test() == 1 ? "Skoki, pętle i wywołania • OK" : "Przepływ sterowania • błąd")
                     Text(vector_test() == 1 ? "SSE i AVX → NEON • OK" : "SIMD • błąd")
                     Text(memory_test() == 1 ? "Pamięć i 7 funkcji Windows • OK" : "Pamięć lub importy • błąd")
+                    Text(dispatch_test() == 1 ? "Wywołania pośrednie • OK" : "Wywołania pośrednie • błąd")
+                    Text(runtimeResult)
                     Text("Testy na własnych przykładach. Bez JIT i interpretera.").font(.footnote)
                 }
-                Section("Wersja 0.3.1") {
+                Section("Wersja 0.4") {
                     Text("Test sprzętu i plików. Ta kompilacja nie uruchamia jeszcze aplikacji Windows.")
                 }
             }
             .navigationTitle("Orbital Runner")
             .task {
+                runtimeResult = await Task.detached {
+                    let heap = heap_test() == 1 ? "Alokacja pamięci • OK" : "Alokacja pamięci • błąd"
+                    let threads = thread_test() == 1 ? "Wątki i TLS • OK" : "Wątki i TLS • błąd"
+                    return heap + "\n" + threads
+                }.value
                 metal = await Task.detached { () -> String in
                     guard let gpu = MTLCreateSystemDefaultDevice(), let queue = gpu.makeCommandQueue(),
                           let buf = gpu.makeBuffer(length: 256, options: .storageModeShared),

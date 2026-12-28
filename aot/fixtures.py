@@ -104,3 +104,5 @@ int memory_test(void){
 }
 """)
 
+    import services
+    services.emit()

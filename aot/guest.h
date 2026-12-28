@@ -10,6 +10,10 @@ typedef struct {
     U base, size, budget;
     W z,s,c,o,error;
     B *mem;
+    struct Runtime *rt;
+    W tid;
+    U tls[16];
+    W generation[16];
 } Guest;
 
 static int valid(Guest *g,U p,U n) {
