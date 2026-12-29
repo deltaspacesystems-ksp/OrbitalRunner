@@ -95,10 +95,13 @@ $mods = @('PxFoundation_x64.dll','PhysX3Common_x64.dll','PhysX3Cooking_x64.dll',
           'PhysX3_x64.dll','PxPvdSDK_x64.dll','NvCloth_x64.dll','ApexFramework_x64.dll',
           'APEX_Clothing_x64.dll','APEX_Legacy_x64.dll')
 $deps = foreach ($name in $mods) { '--dependency'; Join-Path $physDir $name }
+python aot/dll_census.py $tbb @deps zestaw_pokrycie
 python aot/dll_probe.py $tbb @deps zestaw_start
 ```
 
-Podaj zależności w kolejności ładowania. Narzędzie przenosi obrazy DLL na oddzielne adresy gościa, wiąże znane eksporty i kompiluje osiągalne jednostki. W emulatorze wywołuje punkty wejścia w trybie dołączania procesu, a następnie odłączania w odwrotnej kolejności. Kontroluje kolejność inicjalizatorów, wskaźnik stosu i rejestry zachowywane według ABI Win64. Nieznana funkcja zatrzymuje próbę po wejściu na nieobsługiwaną ścieżkę.
+Podaj zależności w kolejności ładowania. Skrypt dll_census.py mierzy statyczne pokrycie sekcji .text w całym zestawie, uwzględniając odwołania przez tablice importów do wcześniejszych modułów. Plik coverage.json podaje dla każdej biblioteki liczbę przeanalizowanych jednostek, brakujące importy i powody zatrzymania translacji. Licznik missingImports obejmuje pierwszą napotkaną przeszkodę w danej jednostce.
+
+Skrypt dll_probe.py wykonuje osobny test. Narzędzie przenosi obrazy DLL na oddzielne adresy gościa, wiąże znane eksporty i kompiluje osiągalne jednostki. W emulatorze wywołuje punkty wejścia w trybie dołączania procesu, a następnie odłączania w odwrotnej kolejności. Kontroluje kolejność inicjalizatorów, wskaźnik stosu i rejestry zachowywane według ABI Win64. Nieznana funkcja zatrzymuje próbę po wejściu na nieobsługiwaną ścieżkę.
 
 Zegary, identyfikatory procesu i ścieżki są danymi testowymi. Każdy moduł ma własne środowisko CRT i pamięć wątku. Próba nie odtwarza całego procesu Windows, inicjalizacji wielowątkowej ani wywołań zwrotnych z katalogu TLS. Wspólny test nie mierzy poprawności symulacji fizyki. Kod pochodny pozostaje w katalogu .local.
 

@@ -26,6 +26,11 @@ PACKED={Code.MINPS_XMM_XMMM128:'<',Code.MAXPS_XMM_XMMM128:'>',
 AND_NOT={Code.ANDNPS_XMM_XMMM128,Code.ANDNPD_XMM_XMMM128,Code.PANDN_XMM_XMMM128}
 LANES.update(CONVERT,DOUBLE,PACKED,AND_NOT,{Code.CVTDQ2PS_XMM_XMMM128})
 
+TRUNC={Code.CVTTSS2SI_R32_XMMM32:4,Code.CVTTSS2SI_R64_XMMM32:4,
+       Code.CVTTSD2SI_R32_XMMM64:8,Code.CVTTSD2SI_R64_XMMM64:8}
+BYTE_SHIFT={Code.PSRLDQ_XMM_IMM8,Code.PSLLDQ_XMM_IMM8}
+LANES.update(TRUNC,BYTE_SHIFT,{Code.CVTPS2PD_XMM_XMMM64})
+
 def packed_float(i,dst):
     op=PACKED[i.code]
     lines=['V result={0};for(W k=0;k<4;k++){',
@@ -63,8 +68,26 @@ def transfer(i):
 
 def lanes(i):
     if i.code in TO_XMM or i.code in FROM_XMM:return transfer(i)
+    if i.code in TRUNC:
+        from integer import operand
+        width,_,put=operand(i.op0_register)
+        n=TRUNC[i.code]
+        t='float' if n==4 else 'double'
+        signed='int' if width==4 else 'long long'
+        if i.op1_kind==K.MEMORY:
+            lines=[f'const B *p=readable(g,{address(i)},{n});if(!p)return 0;']
+        else:
+            lines=[f'const B *p=(const B*)&g->v[{i.op1_register-R.XMM0}][0];']
+        limit=f'0x1p{8*width-1}'
+        return lines+[f'{t} x;__builtin_memcpy(&x,p,{n});',
+                      f'if(!(x>=-{limit} && x<{limit}))return 0;',put(f'({signed})x')]
     dst=i.op0_register-R.XMM0
     require(0<=dst<16)
+    if i.code in BYTE_SHIFT:
+        n=min(i.immediate8,16)
+        left=i.code==Code.PSLLDQ_XMM_IMM8
+        return [f'V x={{0}};__builtin_memcpy((B*)&x+{n if left else 0},'
+                f'(B*)&g->v[{dst}][0]+{0 if left else n},{16-n});g->v[{dst}][0]=x;']
     if i.code in CONVERT:
         from integer import operand,load
         n,t=CONVERT[i.code]
@@ -75,7 +98,7 @@ def lanes(i):
     fp=i.code in FLOAT_OP
     lines=[f'V a=g->v[{dst}][0],b={{0}};']
     if i.op1_kind==K.MEMORY:
-        n=COMPARE.get(i.code,8 if i.code in DOUBLE else 4 if fp else 16)
+        n=COMPARE.get(i.code,8 if i.code in DOUBLE or i.code==Code.CVTPS2PD_XMM_XMMM64 else 4 if fp else 16)
         lines.append(f'U p={address(i)};const B *src=readable(g,p,{n});if(!src)return 0;')
         if n==16:lines.append('if(p&15)return 0;')
         lines.append(f'__builtin_memcpy(&b,src,{n});')
@@ -83,6 +106,9 @@ def lanes(i):
         src=i.op1_register-R.XMM0
         require(0<=src<16)
         lines.append(f'b=g->v[{src}][0];')
+    if i.code==Code.CVTPS2PD_XMM_XMMM64:
+        return lines+['F v=(F)b;if(!__builtin_isfinite(v[0])||!__builtin_isfinite(v[1]))return 0;',
+                      f'double pair[2]={{v[0],v[1]}};__builtin_memcpy(&g->v[{dst}][0],pair,16);']
     if i.code in PACKED:return lines+packed_float(i,dst)
     if i.code in AND_NOT:return lines+[f'g->v[{dst}][0]=~a&b;']
     if i.code==Code.CVTDQ2PS_XMM_XMMM128:

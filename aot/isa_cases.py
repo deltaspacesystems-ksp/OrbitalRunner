@@ -61,6 +61,17 @@ def cases():
     for op in ('660f62','660f6a'):
         for src in ('c0','c1'):
             yield bytes.fromhex(op+src+'c3')
+    for op in ('d8','f8'):
+        for amount in (0,1,7,8,15,16,255):
+            yield bytes.fromhex('660f73'+op)+bytes((amount,0xc3))
+    for f in (-123.5,0.0,12.875):
+        init=b'\xb8'+struct.pack('<f',f)+bytes.fromhex('660f6ec0')
+        for op in ('f30f2cc0','f3480f2cc0','0f5ac0','0f5ac0 f20f2cc0','0f5ac0 f2480f2cc0'):
+            yield init+bytes.fromhex(op+' c3')
+    for dividend,den,signed in ((-55,7,True),(55,-7,True),(-2147483648,1,True),
+                                (0x123456789,5,False),(0xffffffff,0x80000000,False)):
+        yield (b'\xb8'+struct.pack('<I',dividend&0xffffffff)+b'\xba'+struct.pack('<I',(dividend>>32)&0xffffffff)
+               +b'\xb9'+struct.pack('<I',den&0xffffffff)+bytes.fromhex('f7f9 c3' if signed else 'f7f1 c3'))
     for mask in (0,0x1b,0x4e,0x93,0xe4,0xff):
         for op in ('0fc6c1','660f70c1','0fc6c0','660f70c0'):
             yield bytes.fromhex(op)+bytes([mask,0xc3])

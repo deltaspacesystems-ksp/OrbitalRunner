@@ -3,6 +3,7 @@ import argparse,struct,json,hashlib
 from collections import Counter,deque
 from pathlib import Path
 import pefile
+from iced_x86 import Decoder
 from graph import check_tag,CODES
 from constructors import constructors
 from module_aot import Unit,compile_body,Unsupported,link,HEADER
@@ -30,6 +31,7 @@ def scan(path,tag,limit):
     seen=roots|callbacks
     pending=deque(sorted(seen))
     failed=Counter()
+    missing=Counter()
     deps={}
     sites=set()
     dynamic=set()
@@ -43,7 +45,13 @@ def scan(path,tag,limit):
         trace={}
         try:body=lower(pc,unit,trace)
         except Unsupported as exc:
-            failed[str(exc) or CODES[trace[next(reversed(trace))]]]+=1
+            reason=str(exc) or CODES[trace[next(reversed(trace))]]
+            failed[reason]+=1
+            if reason=='unlinked import':
+                addr=next(reversed(trace))
+                pos=addr-base-start
+                op=Decoder(64,text[pos:pos+15],ip=addr).decode()
+                missing[iat[op.ip_rel_memory_address]]+=1
             continue
         deps[pc]=unit.direct
         if unit.imports:bound[pc]=unit.imports
@@ -72,7 +80,7 @@ def scan(path,tag,limit):
     stats.update(crtTables=len(arrays),crtTargets=len(callbacks),crtViable=len(callbacks&viable))
     print(path.name,stats,failed.most_common(10),flush=True)
     (out/'profile.json').write_text(json.dumps(dict(stats=stats,sha=hashlib.sha256(image).hexdigest(),
-        base=base,bound=Counter(sym for pc in viable&bound.keys() for sym in bound[pc]),failed=failed,viable=sorted(viable),dynamic=sorted(dynamic),sites=sorted(sites))))
+        base=base,bound=Counter(sym for pc in viable&bound.keys() for sym in bound[pc]),failed=failed,missingImports=missing,viable=sorted(viable),dynamic=sorted(dynamic),sites=sorted(sites))))
     if limit is None:return
     # Alternate ordinary and indirect units, always including their direct dependencies.
     from itertools import zip_longest

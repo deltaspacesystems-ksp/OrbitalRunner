@@ -4,6 +4,10 @@ from blocks import HEADER, compile_body, Unsupported
 from lift import translate, HEADER as LEAF
 
 cases = {
+    'idiv32':'f7f9 c3',
+    'udiv32':'f7f1 c3',
+    'to_int':'f30f2cc0 c3',
+    'shift_pair':'660f73d804 0f5ac0 f2480f2cc0 c3',
     'mix':'0f14c1 0fc6c01b c3',
     'scalar_float':'f30f59c1 f30f58c2 f30f5cc1 c3',
     'lanes':'f30f1001 f20f1102 c3',
@@ -167,6 +171,21 @@ int graph_test(void){
     for(W i=0;i<4;i++)if(g.v[0][0][i]!=want[i])return 0;
     g.v[0][0]=(V)(F){2,3,4,5};g.v[1][0]=(V)(F){7,0,0,0};g.v[2][0]=(V)(F){6,0,0,0};
     if(!scalar_float(&g)||((F)g.v[0][0])[0]!=13||((F)g.v[0][0])[1]!=3)return 0;
-    return !undefined_of(&g);
+    if(undefined_of(&g))return 0;
+    g.r[0]=0xffffffc9;g.r[2]=0xffffffff;g.r[1]=7;
+    if(!idiv32(&g)||g.r[0]!=0xfffffff9||g.r[2]!=0xfffffffa)return 0;
+    g.r[1]=0;
+    if(udiv32(&g)||idiv32(&g))return 0;
+    g.r[0]=0;g.r[2]=0x80000000;g.r[1]=0xffffffff;
+    if(idiv32(&g))return 0;
+    g.r[1]=1;
+    if(udiv32(&g)||idiv32(&g))return 0;
+    g.v[0][0]=(V){0x7fc00000,0,0,0};
+    if(to_int(&g))return 0;
+    g.v[0][0]=(V){0x4f000000,0,0,0};
+    if(to_int(&g))return 0;
+    g.v[0][0]=(V)(F){-1.5f,-12.75f,0,0};
+    g.v[0][1]=(V){42,43,44,45};
+    return to_int(&g)&&g.r[0]==0xffffffff&&shift_pair(&g)&&g.r[0]==~11ULL&&g.v[0][1][0]==42;
 }
 ''')

@@ -132,6 +132,24 @@ def integer(i,cmov,setcc):
         other,b,put_b=operand(i.op1_register)
         require(w==other)
         return [f'U x={a},y={b};',put_a('y'),put_b('x')]
+    if m in (M.DIV,M.IDIV):
+        out=[]
+        if i.op0_kind==K.MEMORY:
+            require(MemorySizeExt.size(i.memory_size)==4)
+            src=load(out,address(i),4)
+        else:
+            width,src,_=operand(i.op0_register)
+            require(width==4)
+        out.append(f'U num=(r[2]<<32)|(W)r[0];W den={src};if(!den)return 0;')
+        if m==M.IDIV:
+            # Check INT64_MIN / -1 before division to avoid C signed overflow.
+            out.extend(['if(num==(1ULL<<63)&&den==~0u)return 0;',
+                        'long long x=(long long)num,y=(int)den,q=x/y;',
+                        'if(q>2147483647LL||q< -2147483648LL)return 0;',
+                        'r[0]=(W)q;r[2]=(W)(x%y);'])
+        else:
+            out.append('U q=num/den;if(q>0xffffffffULL)return 0;r[0]=q;r[2]=num%den;')
+        return out
     if m in (M.IMUL,M.MUL):return multiply(i)
     if m in (M.ADC,M.SBB):
         require(i.op0_kind==K.REGISTER)
