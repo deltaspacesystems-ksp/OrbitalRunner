@@ -189,3 +189,45 @@ static int win_WaitForSingleObject(Guest *g){return thread_handle(g,0);}
 static int win_WaitForSingleObjectEx(Guest *g){
     return !(W)g->r[8]&&thread_handle(g,0);
 }
+/* A guest condition variable stores a wake generation, never a pthread pointer. */
+static int win_InitializeConditionVariable(Guest *g){
+    return !(g->r[1]&7)&&store_guest(g,g->r[1],0,8);
+}
+static int win_WakeAllConditionVariable(Guest *g){
+    U p=g->r[1];Runtime *rt=g->rt;
+    if(!rt||(p&7)||!writable(g,p,8))return 0;
+    pthread_mutex_lock(&rt->lock);
+    U seq;__builtin_memcpy(&seq,writable(g,p,8),8);
+    store_guest(g,p,seq+1,8);
+    pthread_cond_broadcast(&rt->cv);
+    pthread_mutex_unlock(&rt->lock);
+    return 1;
+}
+static int win_SleepConditionVariableCS(Guest *g){
+    U p=g->r[1],cs=g->r[2];W ms=(W)g->r[8];
+    Runtime *rt=g->rt;
+    B *seq=writable(g,p,8),*lock=writable(g,cs,40);
+    if(!rt||!seq||!lock||(p&7)||(cs&7)||((U)lock&7))return 0;
+    if(__atomic_load_n((U*)(lock+16),__ATOMIC_ACQUIRE)!=g->tid||*(W*)(lock+12)!=1)return 0;
+    struct timespec until;
+    if(clock_gettime(CLOCK_REALTIME,&until))return 0;
+    until.tv_nsec+=(long)(ms%1000)*1000000;
+    until.tv_sec+=ms/1000+until.tv_nsec/1000000000;
+    until.tv_nsec%=1000000000;
+    pthread_mutex_lock(&rt->lock);
+    U initial,current;__builtin_memcpy(&initial,seq,8);current=initial;
+    g->r[1]=cs;
+    int ok=guest_critical(g,4);
+    while(ok&&ms&&!rt->stopping&&current==initial){
+        int rc=ms==0xffffffffu?pthread_cond_wait(&rt->cv,&rt->lock):
+            pthread_cond_timedwait(&rt->cv,&rt->lock,&until);
+        __builtin_memcpy(&current,seq,8);
+        if(rc==ETIMEDOUT)break;
+        if(rc)ok=0;
+    }
+    pthread_mutex_unlock(&rt->lock);
+    int reacquired=guest_critical(g,2);
+    g->r[1]=p;g->r[0]=current!=initial;
+    if(!g->r[0])g->error=1460;
+    return ok&&reacquired;
+}

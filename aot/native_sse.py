@@ -8,7 +8,7 @@ import subprocess
 from iced_x86 import Decoder, Mnemonic as M, OpKind as K, Register as R
 from isa_cases import cases
 
-names={M.UNPCKLPS:'unpcklps',M.UNPCKHPS:'unpckhps',M.UNPCKLPD:'unpcklpd',
+names={M.PUNPCKLDQ:'punpckldq',M.PUNPCKHDQ:'punpckhdq',M.UNPCKLPS:'unpcklps',M.UNPCKHPS:'unpckhps',M.UNPCKLPD:'unpcklpd',
        M.UNPCKHPD:'unpckhpd',M.SHUFPS:'shufps',M.PSHUFD:'pshufd'}
 
 def build():

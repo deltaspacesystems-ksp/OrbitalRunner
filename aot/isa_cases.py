@@ -4,6 +4,15 @@ import struct,json
 from blocks import compile_body, HEADER
 
 def cases():
+    for op in ('660feb01','660fef01','660fdb01','0f5401','0f5601','0f5701','660ffe01'):
+        yield bytes.fromhex(op+' c3')
+    for rex in ('','48'):
+        for prefix in ('f2','f3'):
+            for value in (0x7fffffffffffffff,0x8000000000000000,0xffffffff):
+                yield b'\x48\xb8'+struct.pack('<Q',value)+bytes.fromhex(prefix+rex+'0f2ac0 c3')
+            yield bytes.fromhex(prefix+rex+'0f2a01 c3')
+    for op in ('58','59','5c','5e'):
+        yield bytes.fromhex('f20f2ac0 f20f2aca f20f'+op+'c1 c3')
     for prefix in ('','48'):
         for op in ('a3','ab','b3','bb'):
             for idx in (0,31,32,63,255):
@@ -49,6 +58,9 @@ def cases():
             yield b'\x48\xb8'+struct.pack('<Q',val)+bytes.fromhex(code+'c3')
     for op in ('0f14c1','0f15c1','660f14c1','660f15c1','0f1401','0f1501'):
         yield bytes.fromhex(op+'c3')
+    for op in ('660f62','660f6a'):
+        for src in ('c0','c1'):
+            yield bytes.fromhex(op+src+'c3')
     for mask in (0,0x1b,0x4e,0x93,0xe4,0xff):
         for op in ('0fc6c1','660f70c1','0fc6c0','660f70c0'):
             yield bytes.fromhex(op)+bytes([mask,0xc3])

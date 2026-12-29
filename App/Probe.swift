@@ -37,17 +37,30 @@ struct Probe {
         color.clearColor = MTLClearColorMake(val(0),val(1),val(2),val(3))
         guard let enc = cmd.makeRenderCommandEncoder(descriptor: pass) else { throw RenderFailure.encoder }
         enc.setRenderPipelineState(state)
-        enc.setViewport(MTLViewport(originX: val(4),originY: val(5),width: val(6),height: val(7),znear: val(8),zfar: val(9)))
-        enc.setVertexBuffer(vb, offset: p(0), index: 0)
+        let topologies: [MTLPrimitiveType] = [.point, .line, .lineStrip, .triangle, .triangleStrip]
         for k in 0..<p(4) {
+            func stateParam(_ slot: UInt32) -> Int { p(5 + UInt32(k)*6 + slot) }
+            func scalar(_ slot: UInt32) -> Double { val(10 + UInt32(k)*10 + slot) }
             var d = [UInt32](repeating: 0,count: 4)
-            guard or_draw(f,UInt32(k),&d) == 1 else { enc.endEncoding(); throw RenderFailure.commands }
+            let topology = stateParam(0) - 1
+            guard topologies.indices.contains(topology), or_draw(f,UInt32(k),&d) == 1 else {
+                enc.endEncoding()
+                throw RenderFailure.commands
+            }
+            enc.setViewport(MTLViewport(originX: scalar(0),originY: scalar(1),width: scalar(2),
+                                        height: scalar(3),znear: scalar(4),zfar: scalar(5)))
+            enc.setVertexBuffer(vb, offset: stateParam(3), index: 0)
+            var transform = SIMD4<Float>(Float(scalar(6)),Float(scalar(7)),Float(scalar(8)),Float(scalar(9)))
+            enc.setVertexBytes(&transform,length: MemoryLayout<SIMD4<Float>>.size,index: 1)
+            let type = topologies[topology], instances = stateParam(1), base = stateParam(2)
             if d[2] == 0 {
-                enc.drawPrimitives(type: .triangle, vertexStart: Int(d[1]), vertexCount: Int(d[0]))
+                enc.drawPrimitives(type: type,vertexStart: Int(d[1]),vertexCount: Int(d[0]),
+                                   instanceCount: instances,baseInstance: base)
             } else {
-                enc.drawIndexedPrimitives(type: .triangle,indexCount: Int(d[0]),indexType: p(2)==2 ? .uint16 : .uint32,
-                    indexBuffer: ib,indexBufferOffset: p(1)+Int(d[1])*p(2),instanceCount: 1,
-                    baseVertex: Int(Int32(bitPattern: d[3])),baseInstance: 0)
+                let width = stateParam(5)
+                enc.drawIndexedPrimitives(type: type,indexCount: Int(d[0]),indexType: width == 2 ? .uint16 : .uint32,
+                    indexBuffer: ib,indexBufferOffset: stateParam(4)+Int(d[1])*width,instanceCount: instances,
+                    baseVertex: Int(Int32(bitPattern: d[3])),baseInstance: base)
             }
         }
         enc.endEncoding()
@@ -62,6 +75,11 @@ struct Probe {
         let bytes = Data(bytes: output.contents(),count: h*row)
         let sun = 119*row+310*4
         let stars = (0..<(288/6*w)).filter { bytes[$0*4]>145 }.count
+        // Both rows must survive the mid-pass constant update with distinct instance bases.
+        for (x,y) in [(64,36),(80,36),(96,36),(80,56),(96,56)] {
+            let at = y*row+x*4
+            guard abs(Int(bytes[at])-130)<=1, bytes[at+1]>240, bytes[at+2]>230 else { throw RenderFailure.pixels }
+        }
         guard bytes[0]<20,bytes[2]>25,bytes[sun]>220,bytes[sun+1]>175,stars>3,
               let source = CGDataProvider(data: bytes as CFData),
               let image = CGImage(width: w,height: h,bitsPerComponent: 8,bitsPerPixel: 32,bytesPerRow: row,

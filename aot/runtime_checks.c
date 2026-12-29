@@ -93,12 +93,25 @@ static int module_services(Guest *g){
     r[1]=g->base+g->size-4;
     return ok&&!run_module(g,0xf000)&&r[4]==sp&&g->imported;
 }
+static int critical_checks(Guest *g){
+    U *r=g->r,cs=g->base,cv=cs+48;
+    r[1]=cs;r[2]=16;r[8]=0;
+    if(!guest_critical(g,1)||!r[0]||!guest_critical(g,2)||!guest_critical(g,3)||!r[0])return 0;
+    if(!guest_critical(g,4)||guest_critical(g,5))return 0;
+    Guest second=*g;second.tid++;
+    if(!guest_critical(&second,3)||second.r[0]||guest_critical(&second,4))return 0;
+    r[1]=cv;r[2]=cs;r[8]=0;
+    if(!win_InitializeConditionVariable(g)||!win_SleepConditionVariableCS(g)||r[0]||g->error!=1460)return 0;
+    if(!win_WakeAllConditionVariable(g)||read_le(g,cv,8)!=1)return 0;
+    r[1]=cs;
+    return guest_critical(g,4)&&guest_critical(g,5);
+}
 static int exercise(int threads){
     Guest g;
     Runtime rt;
     B m[ARENA]={0};
     if(!runtime_init(&rt,&g,m,0x8000,worker_aot))return 0;
-    int ok=threads?thread_checks(&g):(module_services(&g)&&heap_checks(&g));
+    int ok=threads?thread_checks(&g):(module_services(&g)&&critical_checks(&g)&&heap_checks(&g));
     runtime_end(&rt);
     return ok;
 }

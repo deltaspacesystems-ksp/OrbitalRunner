@@ -73,6 +73,7 @@ def scan(path,tag,limit):
     print(path.name,stats,failed.most_common(10),flush=True)
     (out/'profile.json').write_text(json.dumps(dict(stats=stats,sha=hashlib.sha256(image).hexdigest(),
         base=base,bound=Counter(sym for pc in viable&bound.keys() for sym in bound[pc]),failed=failed,viable=sorted(viable),dynamic=sorted(dynamic),sites=sorted(sites))))
+    if limit is None:return
     # Alternate ordinary and indirect units, always including their direct dependencies.
     from itertools import zip_longest
     for pair in zip_longest(sorted(viable&dynamic),sorted(viable-dynamic)):
@@ -104,10 +105,12 @@ if __name__=='__main__':
     cli.add_argument('exe',type=Path)
     cli.add_argument('tag')
     cli.add_argument('--batch',type=int,default=128,help='0 emits all units with direct dependencies satisfied')
+    cli.add_argument('--census',action='store_true',help='Only record the coverage profile without PE or C output')
     cli.add_argument('--verify',action='store_true',help='Compile the sample and compare four data patterns')
     args=cli.parse_args()
     if args.batch<0:cli.error('Batch must be nonnegative')
-    scan(args.exe,args.tag,args.batch)
+    if args.census and args.verify:cli.error('Verification requires a compiled sample')
+    scan(args.exe,args.tag,None if args.census else args.batch)
     if args.verify:
         from cycle import verify
         verify(args.tag)

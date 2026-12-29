@@ -4,10 +4,11 @@ typedef unsigned int W;
 typedef unsigned long long U;
 typedef W V __attribute__((vector_size(16)));
 typedef float F __attribute__((vector_size(16)));
+enum { CRT_SLOTS=512 };
 typedef struct {
     U storage,table[4],argv,env;
     W used[4],argc;
-    U heap,heapSize,alloc[128],length[128];
+    U heap,heapSize,alloc[CRT_SLOTS],length[CRT_SLOTS];
 } ModuleCRT;
 typedef struct Guest {
     U r[16];
@@ -32,6 +33,8 @@ typedef struct Guest {
     W moduleRefs,pinned;
     U modulePath;
     W errorMode;
+    struct Guest *dependency;
+    struct WindowState *window;
 } Guest;
 
 /* Conservative virtual x64 CPU. No AVX, XSAVE or host-specific extensions. */
@@ -64,18 +67,22 @@ static int valid(Guest *g,U p,U n) {
 }
 static __attribute__((always_inline)) B *writable(Guest *g,U p,U n) {
     if(valid(g,p,n))return g->mem+(p-g->base);
-    U off=p-g->dataBase;
-    if(g->data && p>=g->dataBase && off<=g->dataSize && n<=g->dataSize-off)
-        return g->data+off;
+    for(;g;g=g->dependency){
+        U off=p-g->dataBase;
+        if(g->data && p>=g->dataBase && off<=g->dataSize && n<=g->dataSize-off)
+            return g->data+off;
+    }
     return 0;
 }
 static __attribute__((always_inline)) const B *readable(Guest *g,U p,U n) {
     B *rw=writable(g,p,n);
     if(rw)return rw;
-    if(g->data && (p<g->dataBase?n>g->dataBase-p:p-g->dataBase<g->dataSize))return 0;
-    U off=p-g->imageBase;
-    if(g->image && p>=g->imageBase && off<=g->imageSize && n<=g->imageSize-off)
-        return g->image+off;
+    for(;g;g=g->dependency){
+        if(g->data && (p<g->dataBase?n>g->dataBase-p:p-g->dataBase<g->dataSize))return 0;
+        U off=p-g->imageBase;
+        if(g->image && p>=g->imageBase && off<=g->imageSize && n<=g->imageSize-off)
+            return g->image+off;
+    }
     return 0;
 }
 static U read_le(Guest *g,U p,W n) {
@@ -142,6 +149,51 @@ static int win__initialize_narrow_environment(Guest *g){
 }
 static int win_SetLastError(Guest *g){g->error=(W)g->r[1];return 1;}
 static int win_GetLastError(Guest *g){g->r[0]=g->error;return 1;}
+/* Win64 recursive critical section. No host pointers in guest memory.
+   A contended blocking enter stops at the execution budget. */
+static int guest_critical(Guest *g,W op){
+    U p=g->r[1];
+    B *cs=writable(g,p,40);
+    if(!cs||(p&7)||((U)cs&7)||!g->tid)return 0;
+    U *owner=(U*)(cs+16);
+    W *depth=(W*)(cs+12);
+    if(op<2){
+        if(op==1&&((W)g->r[8]&~0x01000000u))return 0;
+        store_guest(g,p,~0ULL,8);store_guest(g,p+8,0xffffffffu,8);
+        store_guest(g,p+16,0,8);store_guest(g,p+24,0,8);
+        store_guest(g,p+32,op?(W)g->r[2]:0,8);
+        if(op)g->r[0]=1;
+        return 1;
+    }
+    if(op==5){
+        if(__atomic_load_n(owner,__ATOMIC_ACQUIRE))return 0;
+        for(W i=0;i<40;i++)cs[i]=0;
+        return 1;
+    }
+    if(op==4){
+        if(__atomic_load_n(owner,__ATOMIC_ACQUIRE)!=g->tid||!*depth)return 0;
+        if(!--*depth){
+            store_guest(g,p+8,0xffffffffu,4);
+            __atomic_store_n(owner,0,__ATOMIC_RELEASE);
+        }
+        return 1;
+    }
+    for(;;){
+        U expected=0;
+        if(__atomic_compare_exchange_n(owner,&expected,g->tid,0,__ATOMIC_ACQUIRE,__ATOMIC_RELAXED)){
+            *depth=1;store_guest(g,p+8,0xfffffffeu,4);break;
+        }
+        if(expected==g->tid){
+            if(*depth==0xffffffffu)return 0;
+            (*depth)++;break;
+        }
+        if(op==3){g->r[0]=0;return 1;}
+        if(!g->budget)return 0;
+        g->budget--;
+    }
+    if(op==3)g->r[0]=1;
+    return 1;
+}
 static int win_InitializeSListHead(Guest *g){
     U p=g->r[1];
     if((p&15)||!writable(g,p,16))return 0;
@@ -175,6 +227,33 @@ static int win_exception_bool(Guest *g){
     g->r[0]=0;return 1;
 }
 static B ascii_lower(B c){return c>='A'&&c<='Z'?c+32:c;}
+static U guest_kernel(Guest *g){
+    return g->imageBase+((g->imageSize+65535)&~65535ULL)+0x1000000;
+}
+static int guest_equals(Guest *g,U p,const char *name,int wide){
+    for(U i=0;;i++){
+        const B *s=readable(g,p+i*(wide?2:1),wide?2:1);
+        if(!s)return 0;
+        if(wide?(s[1]||ascii_lower(*s)!=(B)name[i]):*s!=(B)name[i])return 0;
+        if(!*s)return 1;
+    }
+}
+static int win_GetModuleHandleW(Guest *g){
+    if(!g->image||!g->r[1])return 0;
+    if(guest_equals(g,g->r[1],"kernel32.dll",1)||guest_equals(g,g->r[1],"kernel32",1))
+        g->r[0]=guest_kernel(g);
+    else {g->r[0]=0;g->error=126;}
+    return 1;
+}
+static int win_GetProcAddress(Guest *g){
+    U k=guest_kernel(g),p=g->r[2];
+    if(g->r[1]!=k||p<=65535)return 0;
+    if(guest_equals(g,p,"InitializeConditionVariable",0))g->r[0]=k+16;
+    else if(guest_equals(g,p,"SleepConditionVariableCS",0))g->r[0]=k+32;
+    else if(guest_equals(g,p,"WakeAllConditionVariable",0))g->r[0]=k+48;
+    else {g->r[0]=0;g->error=127;}
+    return 1;
+}
 static int module_name_matches(Guest *g,U name){
     if(!name||!g->modulePath)return -1;
     U tail=g->modulePath;
@@ -278,7 +357,7 @@ static int crt_heap(Guest *g,int release){
     U arg=g->r[1];
     if(release){
         if(!arg)return 1;
-        for(W i=0;i<128;i++)if(c->length[i]&&c->alloc[i]==arg){
+        for(W i=0;i<CRT_SLOTS;i++)if(c->length[i]&&c->alloc[i]==arg){
             c->length[i]=0;return 1;
         }
         return 0;
@@ -287,10 +366,10 @@ static int crt_heap(Guest *g,int release){
     if(arg>c->heapSize||arg>~15ULL)return 1;
     U n=arg?(arg+15)&~15ULL:16,p=0;
     W slot=0;
-    while(slot<128&&c->length[slot])slot++;
-    while(slot<128&&p<=c->heapSize&&n<=c->heapSize-p){
+    while(slot<CRT_SLOTS&&c->length[slot])slot++;
+    while(slot<CRT_SLOTS&&p<=c->heapSize&&n<=c->heapSize-p){
         U next=p;
-        for(W j=0;j<128;j++)if(c->length[j]){
+        for(W j=0;j<CRT_SLOTS;j++)if(c->length[j]){
             U a=c->alloc[j]-c->heap,end=a+c->length[j];
             if(p<end&&a<p+n){next=end;break;}
         }
@@ -331,11 +410,10 @@ static int win_memcmp(Guest *g){
 }
 static int win_strlen(Guest *g){
     U a=g->r[1];
-    const B *src=readable(g,a,1);
-    if(!src)return 0;
-    U size=valid(g,a,1)?g->size-(a-g->base):writable(g,a,1)?g->dataSize-(a-g->dataBase):g->imageSize-(a-g->imageBase);
-    if(g->data&&!valid(g,a,1)&&a<g->dataBase&&size>g->dataBase-a)size=g->dataBase-a;
-    for(U i=0;i<size;i++)
-        if(!src[i]) {g->r[0]=i;return 1;}
+    for(U i=0;a+i>=a;i++){
+        const B *src=readable(g,a+i,1);
+        if(!src)return 0;
+        if(!*src){g->r[0]=i;return 1;}
+    }
     return 0;
 }

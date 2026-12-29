@@ -44,6 +44,8 @@ def emit():
 
 if __name__=='__main__':
     emit()
+    from pathlib import Path
+    print(Path(__file__).with_name("window_checks.c").read_text())
     print(r"""
 int orbital_test(void){
     U r[16]={0};r[1]=0xffffffffULL;r[2]=43;

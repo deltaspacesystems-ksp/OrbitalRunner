@@ -36,6 +36,10 @@ def mesh():
             b=point(xx,yy,shade if y<yy else light)
             c=point(x,288,base);d=point(xx,288,base)
             tri(a,b,c);tri(c,b,d)
+    # Diamond strip, also drawn as an indexed list with a base vertex.
+    for x,y in ((48,30),(44,36),(52,36),(48,42)):
+        point(x,y,'82f7ed')
+    ind.extend((0,1,2,2,1,3))
     return v,ind,stars
 
 def emit():

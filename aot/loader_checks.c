@@ -12,6 +12,15 @@ static int loader_checks(B *arena){
     if(!prepare_image(&g,&m,"C:\\app\\loader.dll")||arena[0x8000]!=44||arena[0x8001])return 0;
     if(image_event(&g,&m,0,run_module)||!image_event(&g,&m,1,run_module))return 0;
     if(!m.attached||globals[0]!=1||g.r[0]!=9||!g.imported)return 0;
+    const char *name="kernel32.dll";
+    for(W i=0;i<12;i++)arena[0x1100+2*i]=(B)name[i];
+    g.r[1]=g.base+0x1100;
+    if(!win_GetModuleHandleW(&g)||!g.r[0])return 0;
+    g.r[1]=g.r[0];g.r[2]=g.base+0x1200;
+    __builtin_memcpy(arena+0x1200,"InitializeConditionVariable",28);
+    if(!win_GetProcAddress(&g)||!g.r[0])return 0;
+    g.r[1]=g.base+0x1300;arena[0x1300]=9;
+    if(!run_module(&g,g.r[0])||arena[0x1300])return 0;
     U teb=0;__builtin_memcpy(&teb,globals+8,8);
     if(teb!=g.teb||image_event(&g,&m,1,run_module))return 0;
     g.r[1]=0x200820;

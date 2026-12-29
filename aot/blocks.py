@@ -7,8 +7,12 @@ from lift import require, Unsupported, reg, address
 from lanes import lanes, LANES
 from integer import integer, conditions, flag_expr, SHIFT, shift, LOCKED
 
+from window_cases import WINDOW
+
 HEADER = Path(__file__).with_name('guest.h').read_text()
+HEADER += '\n' + Path(__file__).with_name('window.h').read_text()
 IMPORTS = {
+    'user32.dll': WINDOW,
     'kernel32.dll': ('GetLastError','SetLastError'),
     'vcruntime140.dll': ('memcpy','memmove','memcmp','memset'),
     'api-ms-win-crt-string-l1-1-0.dll': ('strlen',),
@@ -17,12 +21,16 @@ EXTRA = ('GetProcessHeap','HeapAlloc','HeapFree','VirtualAlloc','VirtualFree',
          'GetCurrentThreadId','CreateThread','CloseHandle','WaitForSingleObject',
          'WaitForSingleObjectEx','TlsAlloc','TlsFree','TlsGetValue','TlsSetValue')
 HOST_SERVICES=EXTRA+('GetSystemTimeAsFileTime','QueryPerformanceCounter','QueryPerformanceFrequency','GetCurrentProcessId')
+CONDITION=('InitializeConditionVariable','SleepConditionVariableCS','WakeAllConditionVariable')
+HOST_SERVICES+=CONDITION
 EXCEPTION_SERVICES={
     '?__ExceptionPtrCreate@@YAXPEAX@Z':'exception_create',
     '?__ExceptionPtrDestroy@@YAXPEAX@Z':'exception_destroy',
     '?__ExceptionPtrToBool@@YA_NPEBX@Z':'exception_bool',
     '?__ExceptionPtrCopy@@YAXPEAXPEBX@Z':'exception_copy',
 }
+CRITICAL=('InitializeCriticalSection','InitializeCriticalSectionEx','EnterCriticalSection',
+          'TryEnterCriticalSection','LeaveCriticalSection','DeleteCriticalSection')
 
 def import_table(pe):
     pe.parse_data_directories(directories=[1,13])
@@ -37,6 +45,18 @@ def module_import(unit,i,returns):
     dll,_,fn=symbol.partition('!')
     crt=dll in ('api-ms-win-crt-runtime-l1-1-0.dll','ucrtbase.dll')
     once=dll=='msvcp140.dll' and fn=='?_Execute_once@std@@YAHAEAUonce_flag@1@P6AHPEAX1PEAPEAX@Z1@Z'
+    if dll=='user32.dll' and fn in ('DispatchMessageW','SendMessageW'):
+        # Tail-dispatch the four WndProc arguments via the normal checked AOT
+        # call path. The original caller already reserved Win64 shadow space.
+        resume=i.next_ip if i.mnemonic==M.CALL else 0
+        if resume:returns.add(resume)
+        unit.imports.add(symbol)
+        unit.indirect.add(i.ip)
+        return ['g->imported=1;',
+                f'int ready=window_prepare(g,{int(fn=="DispatchMessageW")});',
+                'if(!ready)return 0;',
+                f'if(ready==2){{f->next=g->window->proc;f->resume={resume}ULL;return {2 if resume else 3};}}',
+                f'goto L{resume};' if resume else 'return 1;']
     if once or (crt and fn in ('_initterm','_initterm_e','_execute_onexit_table','_cexit')):
         resume=i.next_ip if i.mnemonic==M.CALL else 0
         if resume:returns.add(resume)
@@ -44,7 +64,11 @@ def module_import(unit,i,returns):
         unit.indirect.add(i.ip)
         status=8 if once else {'_initterm':4,'_initterm_e':5,'_execute_onexit_table':6,'_cexit':7}[fn]
         return [f'g->imported=1;f->resume={resume}ULL;return {status};']
-    if dll=='msvcp140.dll' and fn in EXCEPTION_SERVICES:
+    if dll=='kernel32.dll' and fn in CRITICAL:
+        call=f'guest_critical(g,{CRITICAL.index(fn)})'
+    elif dll=='vcruntime140.dll' and fn=='__vcrt_InitializeCriticalSectionEx':
+        call='guest_critical(g,1)'
+    elif dll=='msvcp140.dll' and fn in EXCEPTION_SERVICES:
         call=f'win_{EXCEPTION_SERVICES[fn]}(g)'
     elif crt and fn in ('_initialize_onexit_table','_register_onexit_function','_crt_atexit',
                        '_configure_narrow_argv','_initialize_narrow_environment'):
@@ -61,7 +85,8 @@ def module_import(unit,i,returns):
         call=f'crt_heap(g,{int(fn=="free")})'
     elif fn in IMPORTS.get(dll,()) or (dll=='kernel32.dll' and fn in (
             'InitializeSListHead','IsProcessorFeaturePresent','DisableThreadLibraryCalls',
-            'GetModuleHandleExA','FreeLibrary','GetModuleFileNameA','SetErrorMode','LoadLibraryA')):
+            'GetModuleHandleExA','FreeLibrary','GetModuleFileNameA','SetErrorMode','LoadLibraryA',
+            'GetModuleHandleW','GetProcAddress')):
         call=f'win_{fn}(g)'
     elif getattr(unit,'trap_missing',False):
         unit.missing.add(symbol)
@@ -71,13 +96,14 @@ def module_import(unit,i,returns):
     lines=['g->imported=1;']
     if i.mnemonic==M.CALL:
         lines+=['if(!valid(g,r[4]-8,8))return 0;',f'write_le(g,r[4]-8,{i.next_ip}ULL,8);']
-    if i.mnemonic==M.JMP and fn=='CreateThread':
+    if i.mnemonic==M.JMP and fn in ('CreateThread','PeekMessageW','CreateWindowExW'):
         lines+=['if(!valid(g,r[4],8))return 0;r[4]+=8;',f'int ok=({call});r[4]-=8;return ok;']
     else:
         lines+=[f'if(!({call}))return 0;', 'return 1;' if i.mnemonic==M.JMP else f'goto L{i.next_ip};']
     return lines
 UDP=('socket','closesocket','bind','sendto','recvfrom','WSAGetLastError')
-GRAPHICS = {3:'CreateBuffer',12:'DrawIndexed',13:'Draw',18:'IASetVertexBuffers',
+GRAPHICS = {7:'VSSetConstantBuffers',20:'DrawIndexedInstanced',21:'DrawInstanced',48:'UpdateSubresource',
+            3:'CreateBuffer',12:'DrawIndexed',13:'Draw',18:'IASetVertexBuffers',
             19:'IASetIndexBuffer',24:'IASetPrimitiveTopology',44:'RSSetViewports',50:'ClearRenderTargetView'}
 COND = {M.JE:'z', M.JNE:'!z', M.JB:'c', M.JAE:'!c', M.JBE:'c||z',
         M.JA:'!c&&!z', M.JL:'s!=o', M.JGE:'s==o', M.JG:'!z&&s==o',
@@ -128,16 +154,26 @@ def move_vector(i):
 def vector(i):
     require(i.encoding in (EncodingKind.LEGACY,EncodingKind.VEX))
     vex = i.encoding==EncodingKind.VEX
-    require(i.op_count==2+vex and all(i.op_kind(n)==K.REGISTER for n in range(i.op_count)))
+    require(i.op_count==2+vex and all(i.op_kind(n)==K.REGISTER for n in range(i.op_count-1)))
     w=RE.size(i.op0_register)
     require(w in (16,32))
     first=R.XMM0 if w==16 else R.YMM0
     d,a,b=[i.op_register(j)-first for j in (0,int(vex),1+int(vex))]
-    require(all(0<=v<16 for v in (a,b,d)))
+    require(all(0<=v<16 for v in (a,d)))
     op,fp=VECTOR[i.mnemonic]
     cast='(F)' if fp else ''
-    result=[f'g->v[{d}][{h}]=(V)({cast}g->v[{a}][{h}]{op}{cast}g->v[{b}][{h}]);'
-            for h in range(w//16)]
+    result=[]
+    if i.op_kind(i.op_count-1)==K.MEMORY:
+        require(MemorySizeExt.size(i.memory_size)==w)
+        result.append(f'U p={address(i)};const B *src=readable(g,p,{w});if(!src)return 0;')
+        if not vex:result.append('if(p&15)return 0;')
+        result.append(f'V rhs[{w//16}];__builtin_memcpy(rhs,src,{w});')
+        right='rhs'
+    else:
+        require(0<=b<16)
+        right=f'g->v[{b}]'
+    for h in range(w//16):
+        result.append(f'g->v[{d}][{h}]=(V)({cast}g->v[{a}][{h}]{op}{cast}{right}[{h}]);')
     if vex and w==16:
         result.append(f'g->v[{d}][1]=(V){{0}};')
     return result
@@ -241,7 +277,8 @@ def compile_body(raw,name,base=0x1000,imports=None,*,regions=None,targets=None,r
             continue
         elif m==M.RET:
             # MPX is absent on the guest CPU. F2 C3 and F3 C3 are ordinary returns.
-            require(i.len==1 or (i.len==2 and i.op_count==0 and (i.has_repne_prefix or i.has_rep_prefix)))
+            require(i.len==1 or (i.len==2 and i.op_count==0 and (i.has_repne_prefix or i.has_rep_prefix))
+                    or (i.code==Code.RETNQ_IMM16 and not i.immediate16))
             lines=['goto leave;'] if module is None else ['return 1;']
         elif module is not None and m in (M.CALL,M.JMP) and i.is_ip_rel_memory_operand and i.ip_rel_memory_address in module.iat:
             lines=module_import(module,i,returns)
@@ -299,11 +336,11 @@ def compile_body(raw,name,base=0x1000,imports=None,*,regions=None,targets=None,r
         # A later instruction may not consume undefined overflow, including
         # after a branch merge. Preserve this guard through calls and returns.
         if i.rflags_read & RflagsBits.OF:lines.insert(0,'if(no_of)return 0;')
-        dynamic_rotate=m in (M.ROL,M.ROR) and i.op1_kind==K.REGISTER
-        if not dynamic_rotate and i.rflags_modified & RflagsBits.OF:
+        dynamic_shift=m in SHIFT and i.op1_kind==K.REGISTER
+        if not dynamic_shift and i.rflags_modified & RflagsBits.OF:
             lines.insert(0,'no_of=1;' if i.rflags_undefined & RflagsBits.OF else 'no_of=0;')
-        zs=RflagsBits.ZF|RflagsBits.SF
-        if i.rflags_modified & zs:
+        zs=RflagsBits.ZF|RflagsBits.SF|RflagsBits.CF
+        if not dynamic_shift and i.rflags_modified & zs:
             modified=i.rflags_modified & zs
             lines.insert(0,f'no_zs=(no_zs&~{modified}u)|{i.rflags_undefined & zs}u;')
         if i.rflags_read & zs:lines.insert(0,f'if(no_zs&{i.rflags_read & zs}u)return 0;')

@@ -5,6 +5,8 @@ FLOAT_OP={Code.MULSS_XMM_XMMM32:'*',Code.ADDSS_XMM_XMMM32:'+',Code.SUBSS_XMM_XMM
 FLOAT_OP.update({Code.DIVSS_XMM_XMMM32:'/',Code.SQRTSS_XMM_XMMM32:'sqrt',
                  Code.MINSS_XMM_XMMM32:'<',Code.MAXSS_XMM_XMMM32:'>'})
 PERMUTE={
+    Code.PUNPCKLDQ_XMM_XMMM128:(0,4,1,5),Code.PUNPCKHDQ_XMM_XMMM128:(2,6,3,7),
+    Code.MOVLHPS_XMM_XMM:(0,1,4,5),Code.MOVHLPS_XMM_XMM:(6,7,2,3),
     Code.UNPCKLPS_XMM_XMMM128:(0,4,1,5),Code.UNPCKHPS_XMM_XMMM128:(2,6,3,7),
     Code.UNPCKLPD_XMM_XMMM128:(0,1,4,5),Code.UNPCKHPD_XMM_XMMM128:(2,3,6,7)
 }
@@ -15,6 +17,32 @@ COMPARE={Code.COMISS_XMM_XMMM32:4,Code.UCOMISS_XMM_XMMM32:4,
 TO_XMM={Code.MOVD_XMM_RM32:4,Code.MOVQ_XMM_RM64:8,Code.MOVQ_XMM_XMMM64:8}
 FROM_XMM={Code.MOVD_RM32_XMM:4,Code.MOVQ_RM64_XMM:8,Code.MOVQ_XMMM64_XMM:8}
 LANES=set(FLOAT_OP)|set(PERMUTE)|{SHUF,PSHUF}|set(COMPARE)|set(TO_XMM)|set(FROM_XMM)
+CONVERT={Code.CVTSI2SD_XMM_RM32:(4,'double'),Code.CVTSI2SD_XMM_RM64:(8,'double'),
+         Code.CVTSI2SS_XMM_RM32:(4,'float'),Code.CVTSI2SS_XMM_RM64:(8,'float')}
+DOUBLE={Code.ADDSD_XMM_XMMM64:'+',Code.SUBSD_XMM_XMMM64:'-',
+        Code.MULSD_XMM_XMMM64:'*',Code.DIVSD_XMM_XMMM64:'/'}
+PACKED={Code.MINPS_XMM_XMMM128:'<',Code.MAXPS_XMM_XMMM128:'>',
+        Code.SQRTPS_XMM_XMMM128:'sqrt',Code.CMPPS_XMM_XMMM128_IMM8:'cmp'}
+AND_NOT={Code.ANDNPS_XMM_XMMM128,Code.ANDNPD_XMM_XMMM128,Code.PANDN_XMM_XMMM128}
+LANES.update(CONVERT,DOUBLE,PACKED,AND_NOT,{Code.CVTDQ2PS_XMM_XMMM128})
+
+def packed_float(i,dst):
+    op=PACKED[i.code]
+    lines=['V result={0};for(W k=0;k<4;k++){',
+           'float y=((F)b)[k];if(!__builtin_isfinite(y))return 0;']
+    if op=='sqrt':
+        lines.append('if(y<0)return 0;float v=__builtin_sqrtf(y);W bits;__builtin_memcpy(&bits,&v,4);result[k]=bits;')
+    else:
+        lines.append('float x=((F)a)[k];if(!__builtin_isfinite(x))return 0;')
+        if op=='cmp':
+            # Legacy SSE uses only the low three predicate bits. With finite
+            # inputs unordered is false and ordered is true.
+            cond=('x==y','x<y','x<=y','0','x!=y','x>=y','x>y','1')[i.immediate8&7]
+            lines.append(f'result[k]=0u-(W)({cond});')
+        else:
+            # Ties, including +/-0, select the second operand bit-for-bit.
+            lines.append(f'result[k]=x{op}y?a[k]:b[k];')
+    return lines+[f'}}g->v[{dst}][0]=result;']
 
 def transfer(i):
     from integer import operand
@@ -37,10 +65,17 @@ def lanes(i):
     if i.code in TO_XMM or i.code in FROM_XMM:return transfer(i)
     dst=i.op0_register-R.XMM0
     require(0<=dst<16)
+    if i.code in CONVERT:
+        from integer import operand,load
+        n,t=CONVERT[i.code]
+        lines=[]
+        src=load(lines,address(i),n) if i.op1_kind==K.MEMORY else operand(i.op1_register)[1]
+        signed='int' if n==4 else 'long long'
+        return lines+[f'{t} v=({t})({signed})({src});__builtin_memcpy(&g->v[{dst}][0],&v,sizeof v);']
     fp=i.code in FLOAT_OP
     lines=[f'V a=g->v[{dst}][0],b={{0}};']
     if i.op1_kind==K.MEMORY:
-        n=COMPARE.get(i.code,4 if fp else 16)
+        n=COMPARE.get(i.code,8 if i.code in DOUBLE else 4 if fp else 16)
         lines.append(f'U p={address(i)};const B *src=readable(g,p,{n});if(!src)return 0;')
         if n==16:lines.append('if(p&15)return 0;')
         lines.append(f'__builtin_memcpy(&b,src,{n});')
@@ -48,6 +83,16 @@ def lanes(i):
         src=i.op1_register-R.XMM0
         require(0<=src<16)
         lines.append(f'b=g->v[{src}][0];')
+    if i.code in PACKED:return lines+packed_float(i,dst)
+    if i.code in AND_NOT:return lines+[f'g->v[{dst}][0]=~a&b;']
+    if i.code==Code.CVTDQ2PS_XMM_XMMM128:
+        return lines+[f'g->v[{dst}][0]=(V)(F){{'+','.join(f'(float)(int)b[{k}]' for k in range(4))+'};']
+    if i.code in DOUBLE:
+        op=DOUBLE[i.code]
+        lines.extend(['double x,y;__builtin_memcpy(&x,&a,8);__builtin_memcpy(&y,&b,8);',
+                      'if(!__builtin_isfinite(x)||!__builtin_isfinite(y))return 0;'])
+        if op=='/':lines.append('if(y==0)return 0;')
+        return lines+[f'double v=x{op}y;__builtin_memcpy(&g->v[{dst}][0],&v,8);']
     if i.code in COMPARE:
         n=COMPARE[i.code]
         t='float' if n==4 else 'double'

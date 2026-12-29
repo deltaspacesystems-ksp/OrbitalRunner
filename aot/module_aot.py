@@ -1,5 +1,5 @@
 """Link separately lowered units by guest VA. Only generated functions are callable."""
-from blocks import compile_body, Unsupported, HEADER
+from blocks import compile_body, Unsupported, HEADER, CONDITION
 import struct
 
 def bind_slots(image,base,slots,units):
@@ -18,6 +18,13 @@ def bind_slots(image,base,slots,units):
         except Unsupported:continue
         units[pc]=body
         struct.pack_into('<Q',mapped,slot-base,pc)
+        bound[pc]=symbol
+    for i,fn in enumerate(CONDITION):
+        pc=first+0x1000000+16*(i+1)
+        if pc in units:raise ValueError('Service address collision')
+        symbol='kernel32.dll!'+fn
+        units[pc]=compile_body(bytes.fromhex('ff2502000000'),'unit'+str(pc),pc,
+                               module=Unit((),{pc+8:symbol}))
         bound[pc]=symbol
     return bytes(mapped),bound
 
@@ -159,9 +166,28 @@ process_status:
 }
 """
 
-def link(units):
+def link(units,dense=False):
     yield PRELUDE
     yield from units.values()
+    if dense:
+        yield 'static const U entries[]={'+','.join(f'{pc}ULL' for pc in sorted(units))+'};'
+        yield '''static W lookup(U pc){
+            W lo=0,hi=sizeof(entries)/sizeof(U);
+            while(lo<hi){
+                W mid=lo+(hi-lo)/2;
+                if(entries[mid]==pc)return mid;
+                if(entries[mid]<pc)lo=mid+1;else hi=mid;
+            }
+            return ~0u;
+        }
+        static int compiled(U pc){return lookup(pc)!=~0u;}
+        static int step_unit(Guest *g,Flight *f,U entry,U resume){switch(lookup(entry)){'''
+        for i,pc in enumerate(sorted(units)):
+            yield f'case {i}:return unit{pc}(g,f,resume);'
+        yield 'default:return 0;}}'
+        yield 'static int run_module(Guest *g,U entry){'
+        yield LOOP
+        return
     yield 'static int compiled(U entry){switch(entry){'
     for pc in sorted(units):yield f'case {pc}ULL:return 1;'
     yield 'default:return 0;}}'
@@ -192,6 +218,10 @@ def fixture():
                   0xf120:'49ffc2 31c0 c3',0xf130:'49ffc2 b807000000 c3',
                   0xf140:'e8dbffffff c3'})
     imports.update({0xf108:'ucrtbase.dll!_initterm_e',0xf118:'api-ms-win-crt-runtime-l1-1-0.dll!_initterm'})
+    # A translated WndProc returns wParam + lParam + message + hwnd.
+    codes.update({0xf150:'ff1502000000 c3',0xf160:'ff2502000000',
+                  0xf170:'4c89c0 4c01c8 4801d0 4801c8 c3'})
+    imports.update({0xf158:'user32.dll!DispatchMessageW',0xf168:'user32.dll!SendMessageW'})
     # Original DllMain-like entry. Save reason, read TEB and call through IAT.
     codes[0x200000]='899100080000 65488b042530000000 48898108080000 488b8120000000 ffd0 c3'
     codes[0x200100]='49ffc2 b801000000 c3'
@@ -209,6 +239,16 @@ static int module_test(void){
     Guest g={.base=0x10000,.mem=memory,.size=sizeof memory,.budget=500,
              .image=image,.imageBase=0x7000,.imageSize=8};
     U *r=g.r;
+    WindowState window={.hwnd=WINDOW_HANDLE,.proc=0xf170};
+    g.window=&window;r[4]=0x11000;r[1]=g.base;
+    write_le(&g,g.base,WINDOW_HANDLE,8);write_le(&g,g.base+8,256,4);
+    write_le(&g,g.base+16,87,8);write_le(&g,g.base+24,0x100000001ULL,8);
+    U expected=WINDOW_HANDLE+256+87+0x100000001ULL;
+    if(!run_module(&g,0xf150)||r[0]!=expected||r[4]!=0x11000)return 0;
+    if(!run_module(&g,0xf160)||r[0]!=expected||r[4]!=0x11000)return 0;
+    window.proc=0xdeadbeef;
+    if(run_module(&g,0xf160))return 0;
+    g.window=0;
     B globals[4]={0};
     g.data=globals;g.dataBase=0x7002;g.dataSize=4;
     if(!store_guest(&g,0x7002,0x1234,2)||globals[0]!=52||globals[1]!=18)return 0;

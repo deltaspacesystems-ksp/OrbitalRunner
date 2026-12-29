@@ -21,6 +21,7 @@ struct Dashboard: View {
                     if let preview { Image(decorative: preview, scale: 1).resizable().aspectRatio(contentMode: .fit) }
                     Text(metal)
                 }
+                KeyboardProbe()
                 Section("Urządzenie") {
                     LabeledContent("iOS", value: UIDevice.current.systemVersion)
                     LabeledContent("RAM", value: String(format: "%.1f GiB", Double(ProcessInfo.processInfo.physicalMemory)/1073741824))
@@ -40,7 +41,7 @@ struct Dashboard: View {
                     Text(runtimeResult)
                     Text("Testy na własnych przykładach. Bez JIT i interpretera.").font(.footnote)
                 }
-                Section("Wersja 0.8.4") {
+                Section("Wersja 0.8.5") {
                     Text("Steam i testy AOT. Gra i rozgrywka sieciowa nie są jeszcze dostępne.")
                 }
             }
@@ -51,19 +52,20 @@ struct Dashboard: View {
                     let threads = thread_test() == 1 ? "Wątki i TLS • OK" : "Wątki i TLS • błąd"
                     let udp = udp_test() == 1 ? "UDP • test lokalny OK" : "UDP • błąd testu lokalnego"
                     let loader = loader_test() == 1 ? "Start i zamknięcie DLL • OK" : "Test DLL • błąd"
-                    return [loader,heap,threads,udp].joined(separator: "\n")
+                    let window = window_test() == 1 ? "Okno Win32 • OK" : "Test okna • błąd"
+                    return [window,loader,heap,threads,udp].joined(separator: "\n")
                 }.value
                 do {
                     preview = try await Task.detached {
                         guard let url = Bundle.main.url(forResource: "Probe", withExtension: "metallib") else { throw RenderFailure.shaders }
                         return try Probe.render(library: url)
                     }.value
-                    metal = "Draw i DrawIndexed • piksele zgodne"
+                    metal = "Rysowanie instancji i indeksów • piksele zgodne"
                 } catch { metal = "Błąd testu GPU • " + String(describing: error) }
                 #if targetEnvironment(simulator)
                 if ProcessInfo.processInfo.arguments.contains("--smoke-test") {
                     let tests = [orbital_test(), register_test(), graph_test(), flow_test(), vector_test(),
-                                 memory_test(), dispatch_test(), heap_test(), thread_test(), udp_test(), graphics_test(), loader_test()]
+                                 memory_test(), dispatch_test(), heap_test(), thread_test(), udp_test(), graphics_test(), window_test(), keyboardSmoke(), loader_test()]
                     let report = ["cpu": tests.allSatisfy { $0 == 1 } ? "pass" : "fail",
                                   "gpu": preview == nil ? metal : "pass",
                                   "dll": tests.last == 1 ? "pass" : "fail",

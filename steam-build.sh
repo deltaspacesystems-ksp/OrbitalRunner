@@ -13,6 +13,10 @@ src=.local/Madeira/app/Madeira
 cp -R "$src/SwiftSteam" "$work/Steam"
 cp "$src/SteamInstall.swift" "$src/SteamKeyValues.swift" "$work/Steam/"
 sed -i '' 's/madeira.steam.tokens/dev.deltaspacesystems.orbitalrunner.steam.tokens/g' "$work/Steam/Auth/SteamTokenStore.swift"
+# Only the pure HID -> VK method from the pinned Madeira HardwareInput.swift.
+sed -n '/^enum HardwareKeyMap {$/,/^    }$/p' "$src/HardwareInput.swift" > "$work/Steam/HardwareKeyMap.swift"
+grep -q 'func vk(forHIDUsage' "$work/Steam/HardwareKeyMap.swift"
+echo '}' >> "$work/Steam/HardwareKeyMap.swift"
 cp App/AOT.h "$work/Bridge.h"
 echo '#include "Steam/lzma_shim.h"' >> "$work/Bridge.h"
 steamFiles=()

@@ -100,14 +100,18 @@ def visit(cpu,addr,n,_):
         if op.encoding!=EncodingKind.LEGACY:legacy_only=False
         if op.code in PERMUTE or op.code in (SHUF,PSHUF):
             shuffled.add(op.op0_register-R.XMM0)
-        if op.mnemonic in (M.ROL,M.ROR) and op.op1_register==R.CL:
+        tracked=RflagsBits.ZF|RflagsBits.SF|RflagsBits.CF
+        if op.mnemonic in (M.ROL,M.ROR,M.SHL,M.SAL,M.SAR,M.SHR) and op.op1_register==R.CL:
             count=cpu.reg_read(X.UC_X86_REG_CL)&(63 if op.op0_register>=R.RAX else 31)
-            if count:undefined_of=count!=1
-        elif op.rflags_modified & RflagsBits.OF:
-            undefined_of=bool(op.rflags_undefined & RflagsBits.OF)
-        if op.rflags_modified & (RflagsBits.ZF|RflagsBits.SF):
-            undefined_zs=(undefined_zs&~op.rflags_modified)|(op.rflags_undefined&(RflagsBits.ZF|RflagsBits.SF))
-    if n<=2 and bytes(cpu.mem_read(addr,n)) in (b'\xc3',b'\xf2\xc3',b'\xf3\xc3'):
+            if count:
+                undefined_of=count!=1
+                undefined_zs &= ~op.rflags_modified
+        else:
+            if op.rflags_modified & RflagsBits.OF:
+                undefined_of=bool(op.rflags_undefined & RflagsBits.OF)
+            if op.rflags_modified & tracked:
+                undefined_zs=(undefined_zs&~op.rflags_modified)|(op.rflags_undefined&tracked)
+    if n<=3 and bytes(cpu.mem_read(addr,n)) in (b'\xc3',b'\xf2\xc3',b'\xf3\xc3',b'\xc2\0\0'):
         if not depth:
             finished=True
             cpu.emu_stop()

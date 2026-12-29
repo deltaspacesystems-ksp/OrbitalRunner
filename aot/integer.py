@@ -1,5 +1,5 @@
 """Integer lowering with x86 subregister semantics and explicit flag widths."""
-from iced_x86 import Mnemonic as M, OpKind as K, Register as R, RegisterExt as RE, MemorySizeExt
+from iced_x86 import Mnemonic as M, OpKind as K, Register as R, RegisterExt as RE, MemorySizeExt, RflagsBits
 from lift import require, OPS, IMM, address
 
 TYPES={1:'B',2:'unsigned short',4:'W',8:'U'}
@@ -98,6 +98,18 @@ def atomic_memory(i):
 
 def integer(i,cmov,setcc):
     m=i.mnemonic
+    if m in (M.BSR,M.BSF):
+        w,_,put=operand(i.op0_register)
+        require(w in (2,4,8))
+        out=[]
+        if i.op1_kind==K.MEMORY:
+            src=load(out,address(i),w)
+        else:
+            _,src,_=operand(i.op1_register)
+        # Zero leaves the destination architecturally undefined. Decline this
+        # path before calling clz/ctz, which also require nonzero inputs.
+        index='63u-__builtin_clzll(a)' if m==M.BSR else '__builtin_ctzll(a)'
+        return out+[f'U a={src};if(!a)return 0;g->z=0;',put(index)]
     if m in (M.BT,M.BTS,M.BTR,M.BTC):
         require(i.op0_kind==K.REGISTER)
         w,read,put=operand(i.op0_register)
@@ -188,13 +200,28 @@ def shift(i):
     require(width in (4,8))
     bits=8*width
     if i.op1_kind==K.REGISTER:
-        require(i.op1_register==R.CL and i.mnemonic in (M.ROL,M.ROR))
+        require(i.op1_register==R.CL)
+        head=f'W n=r[1]&{bits-1};{TYPES[width]} a={read},v=a;'
+        if i.mnemonic not in (M.ROL,M.ROR):
+            if i.mnemonic in (M.SHL,M.SAL):
+                expr='a<<n'
+                carry=f'(a>>({bits}-n))&1'
+                overflow=f'(v>>{bits-1})^g->c'
+            else:
+                expr='a>>n'
+                carry='(a>>(n-1))&1'
+                overflow=f'a>>{bits-1}'
+                if i.mnemonic==M.SAR:
+                    expr+=f'|((({TYPES[width]})0-(a>>{bits-1}))<<({bits}-n))'
+                    overflow='0'
+            return [head,f'if(n){{v={expr};g->c={carry};g->z=!v;g->s=v>>{bits-1};',
+                    f'no_zs=0;no_of=n!=1;if(n==1)g->o={overflow};}}',put('v')]
         left=i.mnemonic==M.ROL
         expr=f'(a<<n)|(a>>({bits}-n))' if left else f'(a>>n)|(a<<({bits}-n))'
         carry='v&1' if left else f'v>>{bits-1}'
         overflow=f'(v>>{bits-1})^g->c' if left else f'((v>>{bits-1})^(v>>{bits-2}))&1'
-        return [f'W n=r[1]&{bits-1};{TYPES[width]} a={read},v=a;',
-                f'if(n){{v={expr};g->c={carry};no_of=n!=1;if(n==1)g->o={overflow};}}',
+        return [head,
+                f'if(n){{v={expr};g->c={carry};no_zs&=~{RflagsBits.CF}u;no_of=n!=1;if(n==1)g->o={overflow};}}',
                 put('v')]
     require(i.op1_kind==K.IMMEDIATE8)
     n=i.immediate(1)&(bits-1)

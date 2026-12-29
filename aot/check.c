@@ -11,6 +11,7 @@ int main(void){
     if (!register_test()) return 10;
     if (!graph_test()) return 11;
     if (!loader_test()) return 12;
+    if (!window_test() || !window_input_test(0x57)) return 13;
     return 0;
 }
 

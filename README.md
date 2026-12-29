@@ -1,11 +1,12 @@
 # Orbital Runner
 
-Orbital Runner 0.8.4 zawiera launcher Steam i testy rekompilacji x86-64 do ARM64. **Aplikacja nie uruchamia jeszcze Astroneera.** IPA zawiera wyłącznie własne przykłady testowe, bez plików gry i bez ich translacji. Przykłady nie używają JIT ani interpretera.
+Orbital Runner 0.8.5 zawiera launcher Steam i testy rekompilacji x86-64 do ARM64. **Aplikacja nie uruchamia jeszcze Astroneera.** IPA zawiera wyłącznie własne przykłady testowe, bez plików gry i bez ich translacji. Przykłady nie używają JIT ani interpretera.
 
 ## Co sprawdza aplikacja
 
 - Logowanie QR, sprawdzanie wersji i instalacja z serwerów Steam korzystają z [SwiftSteam z projektu Madeira](https://github.com/willfaust/Madeira/tree/206f98e7051f018801b2ee6bc741b2e9c410301a/app/Madeira/SwiftSteam). Skrypt steam-build.sh pobiera wskazaną wersję i zmienia nazwę usługi przechowującej tokeny w pęku kluczy. Kod klienta jest dostępny na licencji GPL-3.0-or-later. Pliki licencji i informacje o autorach są dołączone do IPA. Testy CI nie używają konta Steam.
-- Test grafiki wykonuje własne wywołania w ograniczonym modelu D3D11 z ustalonym układem wierzchołków i własnymi shaderami Metal. Sprawdza kolory wyrenderowanej klatki. Nie wczytuje shaderów gry.
+- Test klawiatury korzysta z funkcji HardwareKeyMap.vk z [HardwareInput.swift](https://github.com/willfaust/Madeira/blob/206f98e7051f018801b2ee6bc741b2e9c410301a/app/Madeira/HardwareInput.swift#L188-L290) na tej samej licencji. Skrypt pobiera tylko tę metodę z przypiętej wersji. Warstwa USER32 obsługuje jedno okno testowe i kolejkę 64 komunikatów. Test sprawdza parę naciśnięcie i zwolnienie klawisza.
+- Test grafiki wykonuje własne wywołania w ograniczonym modelu D3D11 z ustalonym układem wierzchołków i własnymi shaderami Metal. Sprawdza kolory wyrenderowanej klatki, instancje, zmianę bufora stałych float4 między wywołaniami oraz rysowanie z indeksami i bez nich. Nie wczytuje shaderów gry.
 - Test WinSock przesyła datagram między dwoma lokalnymi gniazdami UDP. Nie otwiera sesji multiplayer ani połączenia ze Steamworks.
 - OrbitalRunner.ipa jest wariantem bez rozszerzenia. OrbitalRunner-Live.ipa zawiera rozszerzenie WidgetKit do prezentacji postępu pobierania na ekranie blokady i w Dynamic Island. Obsługa wymaga podpisania także rozszerzenia oraz uruchomienia w środowisku obsługującym Live Activities. Wskaźnik nie gwarantuje pobierania w tle.
 
@@ -56,6 +57,7 @@ Poniższy przykład używa lokalnego LLVM z ld64.lld oraz Zig. Archiwum obejmuje
 
 ```powershell
 $env:AOT_LD64 = 'C:\Program Files\LLVM\bin\ld64.lld.exe'
+python aot/module_scan.py $exe przeglad --census
 python aot/module_scan.py $exe modulA --batch 128 --verify
 python aot/virtual_cases.py $exe modulA wirtualneA --viable-only
 python aot/archive_aot.py $exe modulA archiwumA --clang 'C:\Program Files\LLVM\bin\clang.exe'
@@ -80,6 +82,25 @@ python aot/check_constructors.py $dll testCRT1
 ```
 
 W ostatniej komendzie wskaż plik PhysX3Common_x64.dll jako $dll. Test wymaga jednej niepustej tablicy _initterm z samodzielnymi funkcjami. Uruchamia je w dwóch emulatorach z prywatną kopią .data. Sprawdza kolejność wywołań ARM64 oraz wszystkie bajty końcowej .data względem x86-64. Nie uruchamia DllMain ani procesu gry. Testy _initterm_e, w tym zatrzymanie po błędzie, korzystają z własnych przykładów.
+
+### Testy uruchamiania DLL w emulatorze ARM64
+
+Wersja 0.8.4 wprowadza test własnego modułu DLL w aplikacji. Prywatne testy bibliotek z instalacji Steam wykonuje się osobno na Windows. W poniższym przykładzie $physDir wskazuje folder z bibliotekami PhysX3 Win64, a $tbb wskazuje plik tbb12.dll.
+
+```powershell
+$env:AOT_LD64 = 'C:\Program Files\LLVM\bin\ld64.lld.exe'
+$env:AOT_CLANG = 'C:\Program Files\LLVM\bin\clang.exe'
+python aot/dll_probe.py $tbb tbb_start
+$mods = @('PxFoundation_x64.dll','PhysX3Common_x64.dll','PhysX3Cooking_x64.dll',
+          'PhysX3_x64.dll','PxPvdSDK_x64.dll','NvCloth_x64.dll','ApexFramework_x64.dll',
+          'APEX_Clothing_x64.dll','APEX_Legacy_x64.dll')
+$deps = foreach ($name in $mods) { '--dependency'; Join-Path $physDir $name }
+python aot/dll_probe.py $tbb @deps zestaw_start
+```
+
+Podaj zależności w kolejności ładowania. Narzędzie przenosi obrazy DLL na oddzielne adresy gościa, wiąże znane eksporty i kompiluje osiągalne jednostki. W emulatorze wywołuje punkty wejścia w trybie dołączania procesu, a następnie odłączania w odwrotnej kolejności. Kontroluje kolejność inicjalizatorów, wskaźnik stosu i rejestry zachowywane według ABI Win64. Nieznana funkcja zatrzymuje próbę po wejściu na nieobsługiwaną ścieżkę.
+
+Zegary, identyfikatory procesu i ścieżki są danymi testowymi. Każdy moduł ma własne środowisko CRT i pamięć wątku. Próba nie odtwarza całego procesu Windows, inicjalizacji wielowątkowej ani wywołań zwrotnych z katalogu TLS. Wspólny test nie mierzy poprawności symulacji fizyki. Kod pochodny pozostaje w katalogu .local.
 
 ### Autorskie testy instrukcji
 
@@ -139,3 +160,9 @@ Test GPU działa bez plików gry. Opcjonalnie wskaż w aplikacji folder ASTRONEE
 
 Plik Astro/Binaries/Win64/Astro-Win64-Shipping.exe to AMD64. Bezpośrednio importuje m.in. DXGI, D3D11, D3DCompiler_43, XAudio/XAPOFX, XInput i VC Runtime 140. Importy opóźnione obejmują Steam API, PhysX, Media Foundation i D3D12. Wymagają weryfikacji podczas rzeczywistego startu. Potrzebne są translacja x86-64 na ARM64, obsługa Win32 i mapowanie Direct3D na Metal.
 
+
+### Pomiar pokrycia AOT
+
+Opcja --census zapisuje profile.json w lokalnym katalogu bez eksportowania obrazu PE i kodu C. Pole attempted liczy odkryte punkty wejścia w sekcji .text, lowered liczy jednostki przyjęte przez translator, a directDependenciesMet wymaga również kompletu bezpośrednich zależności. Wywołania pośrednie wymagają osobnych testów. Start i zamknięcie DLL sprawdzają tylko ścieżki wykonywane w tym scenariuszu.
+
+Test modułu przekazuje DispatchMessageW i SendMessageW do procedury okna przez tablicę skompilowanych adresów AOT. Adres spoza tablicy zatrzymuje wykonanie. Testy poleceniem python aot/bit_cases.py porównują przesunięcia, wyszukiwanie bitów i operacje SIMD w czterech zestawach danych. Wymagają konfiguracji AOT_LD64. Zestaw isa_cases.py z opcją --native-sse na etapie porównania dodatkowo sprawdza górne połowy YMM dla PUNPCKLDQ i PUNPCKHDQ.
