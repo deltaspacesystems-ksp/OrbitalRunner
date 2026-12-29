@@ -98,6 +98,10 @@ def atomic_memory(i):
 
 def integer(i,cmov,setcc):
     m=i.mnemonic
+    if m==M.BSWAP:
+        width,src,put=operand(i.op0_register)
+        require(width in (4,8))
+        return [put(f'__builtin_bswap{8*width}({src})')]
     if m in (M.BSR,M.BSF):
         w,_,put=operand(i.op0_register)
         require(w in (2,4,8))
@@ -135,11 +139,24 @@ def integer(i,cmov,setcc):
     if m in (M.DIV,M.IDIV):
         out=[]
         if i.op0_kind==K.MEMORY:
-            require(MemorySizeExt.size(i.memory_size)==4)
-            src=load(out,address(i),4)
+            width=MemorySizeExt.size(i.memory_size)
+            src=load(out,address(i),width)
         else:
             width,src,_=operand(i.op0_register)
-            require(width==4)
+        if width==8:
+            # Unsigned long division avoids compiler-rt's external __udivti3.
+            out.append(f'U hi=r[2],lo=r[0],den={src},q=0;if(!den)return 0;')
+            if m==M.IDIV:
+                out.extend(['W neg=hi>>63,minus=neg^(den>>63);',
+                            'if(neg){lo=0-lo;hi=~hi+!lo;}if(den>>63)den=0-den;'])
+            out.extend(['if(hi>=den)return 0;',
+                        'for(W k=64;k;k--){W carry=hi>>63;hi=(hi<<1)|((lo>>(k-1))&1);',
+                        'q<<=1;if(carry||hi>=den){hi-=den;q|=1;}}'])
+            if m==M.IDIV:
+                out.extend(['if(q>(0x7fffffffffffffffULL+minus))return 0;',
+                            'if(minus)q=0-q;if(neg)hi=0-hi;'])
+            return out+['r[0]=q;r[2]=hi;']
+        require(width==4)
         out.append(f'U num=(r[2]<<32)|(W)r[0];W den={src};if(!den)return 0;')
         if m==M.IDIV:
             # Check INT64_MIN / -1 before division to avoid C signed overflow.
@@ -212,59 +229,48 @@ def integer(i,cmov,setcc):
 
 SHIFT={M.SHL,M.SAL,M.SHR,M.SAR,M.ROL,M.ROR}
 def shift(i):
-    """32/64-bit register forms using only unsigned C shifts."""
-    require(i.op0_kind==K.REGISTER)
-    width,read,put=operand(i.op0_register)
-    require(width in (4,8))
+    """Count masking and overflow/defined flag state for all operand sizes."""
+    out=[]
+    if i.op0_kind==K.MEMORY:
+        width=MemorySizeExt.size(i.memory_size)
+        require(width in TYPES)
+        out.append(f'U p={address(i)};if(!writable(g,p,{width}))return 0;')
+        read=load(out,'p',width)
+        def put(v):return f'if(!store_guest(g,p,{v},{width}))return 0;'
+    else:
+        width,read,put=operand(i.op0_register)
     bits=8*width
+    m=i.mnemonic
     if i.op1_kind==K.REGISTER:
         require(i.op1_register==R.CL)
-        head=f'W n=r[1]&{bits-1};{TYPES[width]} a={read},v=a;'
-        if i.mnemonic not in (M.ROL,M.ROR):
-            if i.mnemonic in (M.SHL,M.SAL):
-                expr='a<<n'
-                carry=f'(a>>({bits}-n))&1'
-                overflow=f'(v>>{bits-1})^g->c'
-            else:
-                expr='a>>n'
-                carry='(a>>(n-1))&1'
-                overflow=f'a>>{bits-1}'
-                if i.mnemonic==M.SAR:
-                    expr+=f'|((({TYPES[width]})0-(a>>{bits-1}))<<({bits}-n))'
-                    overflow='0'
-            return [head,f'if(n){{v={expr};g->c={carry};g->z=!v;g->s=v>>{bits-1};',
-                    f'no_zs=0;no_of=n!=1;if(n==1)g->o={overflow};}}',put('v')]
-        left=i.mnemonic==M.ROL
-        expr=f'(a<<n)|(a>>({bits}-n))' if left else f'(a>>n)|(a<<({bits}-n))'
+        count='r[1]'
+    else:
+        require(i.op1_kind==K.IMMEDIATE8)
+        count=str(i.immediate(1))
+    # Promote to U before shifting even when the operand is a byte or word.
+    out.append(f'W n={count}&{63 if width==8 else 31};U a={read},v=a;')
+    out.append('if(n){')
+    if m in (M.ROL,M.ROR):
+        left=m==M.ROL
+        expr=f'(a<<k)|(a>>({bits}-k))' if left else f'(a>>k)|(a<<({bits}-k))'
+        out.append(f'W k=n&{bits-1};if(k)v=({TYPES[width]})({expr});')
         carry='v&1' if left else f'v>>{bits-1}'
         overflow=f'(v>>{bits-1})^g->c' if left else f'((v>>{bits-1})^(v>>{bits-2}))&1'
-        return [head,
-                f'if(n){{v={expr};g->c={carry};no_zs&=~{RflagsBits.CF}u;no_of=n!=1;if(n==1)g->o={overflow};}}',
-                put('v')]
-    require(i.op1_kind==K.IMMEDIATE8)
-    n=i.immediate(1)&(bits-1)
-    if n==0:return [put(read)]
-    t=TYPES[width]
-    m=i.mnemonic
-    if m in (M.SHL,M.SAL):
-        expr=f'a<<{n}'
-        carry=f'(a>>{bits-n})&1'
-    elif m in (M.SHR,M.SAR):
-        expr=f'a>>{n}'
-        if m==M.SAR:expr+=f'|((({t})0-(a>>{bits-1}))<<{bits-n})'
-        carry=f'(a>>{n-1})&1'
-    elif m==M.ROL:
-        expr=f'(a<<{n})|(a>>{bits-n})'
-        carry='v&1'
+        out.append(f'g->c={carry};no_zs&=~{RflagsBits.CF}u;')
     else:
-        expr=f'(a>>{n})|(a<<{bits-n})'
-        carry=f'v>>{bits-1}'
-    lines=[f'{t} a={read},v={expr};g->c={carry};']
-    if m not in (M.ROL,M.ROR):lines.append(f'g->z=v==0;g->s=v>>{bits-1};')
-    if n==1:
-        if m==M.SAR:of='0'
-        elif m==M.SHR:of=f'a>>{bits-1}'
-        elif m==M.ROR:of=f'((v>>{bits-1})^(v>>{bits-2}))&1'
-        else:of=f'(v>>{bits-1})^g->c'
-        lines.append('g->o='+of+';')
-    return lines+[put('v')]
+        if m in (M.SHL,M.SAL):
+            expr='a<<n'
+            carry=f'n<{bits}?(a>>({bits}-n))&1:0'
+            overflow=f'(v>>{bits-1})^g->c'
+        else:
+            expr='a>>n'
+            carry='(a>>(n-1))&1'
+            overflow=f'a>>{bits-1}'
+            if m==M.SAR:
+                out.append(f'if(a>>{bits-1})a|=~0ULL<<{bits-1};')
+                expr='(a>>n)|((0ULL-(a>>63))<<(64-n))'
+                overflow='0'
+        undefined='0' if m==M.SAR else f'n>={bits}?{RflagsBits.CF}u:0'
+        out.append(f'v=({TYPES[width]})({expr});g->c={carry};g->z=!v;g->s=v>>{bits-1};no_zs={undefined};')
+    out.append(f'no_of=n!=1;if(n==1)g->o={overflow};}}')
+    return out+[put('v')]

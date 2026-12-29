@@ -43,8 +43,7 @@ def cases():
                     ('b102 d3e0 0f90c2',False),('b102 d3e0 0f92c2',True)]:
         yield bytes.fromhex('b804000000 b920000000 0fbdc0 '+code+' c3'),ok
 
-if __name__=='__main__':
-    tag='bit-cases'
+def run(tag,fixtures):
     out=check_tag(tag)
     out.mkdir(exist_ok=True,parents=True)
     data=bytearray()
@@ -54,7 +53,7 @@ if __name__=='__main__':
     base=0x140000000
     with (out/'blocks.c').open('w') as stream:
         stream.write(HEADER)
-        for raw,ok in cases():
+        for raw,ok in fixtures:
             rva=len(data)
             stream.write(compile_body(raw,f'block{rva}',base+rva))
             regions[rva]=''
@@ -71,3 +70,6 @@ if __name__=='__main__':
         # Keep these separately reported, never include them in passes.
         uncertain=set(json.loads((out/f'uncertain-{pattern}.json').read_text()))
         assert uncertain<=unpack and actual==expected-uncertain,(pattern,actual^expected,uncertain)
+
+if __name__=='__main__':
+    run('bit-cases',cases())

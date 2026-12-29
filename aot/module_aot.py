@@ -198,6 +198,7 @@ def link(units,dense=False):
     yield LOOP
 
 def fixture():
+    from blocks import SRW,CRT_EXTRA
     # Nested register call -> virtual call -> direct call -> tail jump.
     codes={0x1000:'ffd1 83c001 c3',0x2000:'ff5208 01c0 c3',
            0x3000:'e8fb0f0000 c3',0x4000:'41ffe0',0x5000:'b815000000 c3',
@@ -222,6 +223,16 @@ def fixture():
     codes.update({0xf150:'ff1502000000 c3',0xf160:'ff2502000000',
                   0xf170:'4c89c0 4c01c8 4801d0 4801c8 c3'})
     imports.update({0xf158:'user32.dll!DispatchMessageW',0xf168:'user32.dll!SendMessageW'})
+    services=dict(CRT_EXTRA)
+    services['kernel32.dll']=SRW+('SetCriticalSectionSpinCount',)
+    labels=[]
+    for dll,functions in services.items():
+        for fn in functions:
+            pc=0x10000+16*len(labels)
+            codes[pc]='ff1502000000 c3'
+            imports[pc+8]=dll+'!'+fn
+            labels.append(f'enum {{ test_{fn}_{pc}={pc} }};' if any(
+                line.startswith(f'enum {{ test_{fn}=') for line in labels) else f'enum {{ test_{fn}={pc} }};')
     # Original DllMain-like entry. Save reason, read TEB and call through IAT.
     codes[0x200000]='899100080000 65488b042530000000 48898108080000 488b8120000000 ffd0 c3'
     codes[0x200100]='49ffc2 b801000000 c3'
@@ -233,7 +244,7 @@ def fixture():
     units={pc:compile_body(bytes.fromhex(code),f'unit{pc}',pc,module=Unit(codes,imports))
            for pc,code in codes.items()}
     bind_slots(bytes(4096),0x200000,{0x200020:'kernel32.dll!GetCurrentThreadId'},units)
-    return '\n'.join(link(units))+"""
+    return '\n'.join(link(units))+'\n'+'\n'.join(labels)+"""
 static int module_test(void){
     B memory[4096]={0},image[8]={0,80};
     Guest g={.base=0x10000,.mem=memory,.size=sizeof memory,.budget=500,
@@ -241,6 +252,39 @@ static int module_test(void){
     U *r=g.r;
     WindowState window={.hwnd=WINDOW_HANDLE,.proc=0xf170};
     g.window=&window;r[4]=0x11000;r[1]=g.base;
+    g.tid=5;
+    if(!run_module(&g,test_InitializeSRWLock)||!run_module(&g,test_AcquireSRWLockShared))return 0;
+    g.tid=6;
+    if(!run_module(&g,test_TryAcquireSRWLockShared)||!r[0]||
+       !run_module(&g,test_TryAcquireSRWLockExclusive)||r[0]||
+       !run_module(&g,test_ReleaseSRWLockShared))return 0;
+    g.tid=5;
+    if(!run_module(&g,test_ReleaseSRWLockShared)||!run_module(&g,test_AcquireSRWLockExclusive))return 0;
+    g.tid=6;
+    if(run_module(&g,test_ReleaseSRWLockExclusive)||!run_module(&g,test_TryAcquireSRWLockShared)||r[0])return 0;
+    g.tid=5;
+    if(!run_module(&g,test_ReleaseSRWLockExclusive)||read_le(&g,r[1],8))return 0;
+    r[2]=123;
+    if(!run_module(&g,test_SetCriticalSectionSpinCount)||r[0]||read_le(&g,r[1]+32,8)!=123)return 0;
+    r[2]=42;
+    if(!run_module(&g,test_SetCriticalSectionSpinCount)||r[0]!=123)return 0;
+    r[1]=g.base+256;r[2]=g.base+272;r[8]=2;
+    __builtin_memcpy(memory+256,"abc",4);__builtin_memcpy(memory+272,"abd",4);
+    if(!run_module(&g,test_strncmp)||r[0]||!run_module(&g,test_strcmp)||(int)r[0]>=0)return 0;
+    r[2]='c';
+    if(!run_module(&g,test_strchr)||r[0]!=r[1]+2||!run_module(&g,test_memchr)||r[0])return 0;
+    r[2]=r[1];r[1]+=16;r[8]=6;
+    write_le(&g,r[2],0x00320034002d0020ULL,8);
+    if(!run_module(&g,test_wcsncpy)||r[0]!=r[1]||!run_module(&g,test_wcsncmp)||r[0])return 0;
+    if(!run_module(&g,test_wcslen)||r[0]!=4||!run_module(&g,test__wtoi)||(int)r[0]!=-42)return 0;
+    r[1]=9;
+    if(!run_module(&g,test_iswspace)||!r[0]||!run_module(&g,test_isspace)||!r[0])return 0;
+    if(run_module(&g,test_wcslen))return 0;
+    g.v[0][0]=(V){0,0x7ff80000,0,0};
+    if(!run_module(&g,test__finite)||r[0]||!run_module(&g,test__isnan)||!r[0])return 0;
+    g.v[0][0]=(V){0xbfc00000,0,0,0};
+    if(!run_module(&g,test_truncf)||g.v[0][0][0]!=0xbf800000)return 0;
+    g.tid=0;r[1]=g.base;
     write_le(&g,g.base,WINDOW_HANDLE,8);write_le(&g,g.base+8,256,4);
     write_le(&g,g.base+16,87,8);write_le(&g,g.base+24,0x100000001ULL,8);
     U expected=WINDOW_HANDLE+256+87+0x100000001ULL;

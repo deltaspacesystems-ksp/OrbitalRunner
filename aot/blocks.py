@@ -10,6 +10,8 @@ from integer import integer, conditions, flag_expr, SHIFT, shift, LOCKED
 from window_cases import WINDOW
 
 HEADER = Path(__file__).with_name('guest.h').read_text()
+HEADER += '\n' + Path(__file__).with_name('guest_services.h').read_text()
+HEADER += '\n' + Path(__file__).with_name('guest_imports.h').read_text()
 HEADER += '\n' + Path(__file__).with_name('window.h').read_text()
 IMPORTS = {
     'user32.dll': WINDOW,
@@ -23,6 +25,29 @@ EXTRA = ('GetProcessHeap','HeapAlloc','HeapFree','VirtualAlloc','VirtualFree',
 HOST_SERVICES=EXTRA+('GetSystemTimeAsFileTime','QueryPerformanceCounter','QueryPerformanceFrequency','GetCurrentProcessId')
 CONDITION=('InitializeConditionVariable','SleepConditionVariableCS','WakeAllConditionVariable')
 HOST_SERVICES+=CONDITION
+HOST_MORE=('SleepConditionVariableSRW','WakeConditionVariable','SwitchToThread','Sleep',
+           'GlobalMemoryStatusEx','SetUnhandledExceptionFilter')
+HOST_SYSTEM=('UnhandledExceptionFilter','GetSystemInfo','K32GetProcessMemoryInfo')
+HOST_COM=('CoTaskMemAlloc','CoTaskMemFree')
+HOST_MATH=('logf','expf','powf','sinf','cosf','tanf','acosf','atanf')
+HOST_SERVICES+=HOST_MORE+HOST_MATH+HOST_SYSTEM+HOST_COM
+# C functions taking only the guest context, by exporting DLL.
+STRTO=('strtol','strtoul','wcstol','wcstoul','_strtoi64','_wcstoi64','_strtoui64','_wcstoui64','_wtoi64')
+DIRECT={
+    'kernel32.dll':{fn:'win_'+fn for fn in (
+        'GetCurrentProcess','OutputDebugStringW','TerminateProcess','RtlLookupFunctionEntry','RtlVirtualUnwind','GetCommandLineW',
+        'GetACP','GetUserDefaultLocaleName','GetLocaleInfoEx','GetUserPreferredUILanguages')},
+    'vcruntime140.dll':{fn:'crt_'+fn for fn in ('strstr','wcsstr')},
+    'api-ms-win-crt-string-l1-1-0.dll':{fn:'crt_'+fn for fn in ('wcscpy','iswalpha','iswalnum','iswdigit')},
+    'api-ms-win-crt-convert-l1-1-0.dll':{fn:'crt_'+fn for fn in STRTO},
+    'api-ms-win-crt-math-l1-1-0.dll':{'modf':'crt_modf'},
+    'api-ms-win-crt-heap-l1-1-0.dll':{'realloc':'crt_realloc'},
+    'api-ms-win-crt-environment-l1-1-0.dll':{'getenv':'crt_getenv'},
+    'api-ms-win-crt-runtime-l1-1-0.dll':{fn:'guest_terminate' for fn in (
+        'abort','_invoke_watson','_invalid_parameter_noinfo_noreturn')},
+}
+MUTEX={'_Mtx_init_in_situ':1,'_Mtx_lock':2,'_Mtx_unlock':4,'_Mtx_destroy_in_situ':5}
+FORMAT={'__stdio_common_vsprintf':1,'__stdio_common_vswprintf':2}
 EXCEPTION_SERVICES={
     '?__ExceptionPtrCreate@@YAXPEAX@Z':'exception_create',
     '?__ExceptionPtrDestroy@@YAXPEAX@Z':'exception_destroy',
@@ -31,6 +56,15 @@ EXCEPTION_SERVICES={
 }
 CRITICAL=('InitializeCriticalSection','InitializeCriticalSectionEx','EnterCriticalSection',
           'TryEnterCriticalSection','LeaveCriticalSection','DeleteCriticalSection')
+SRW=('InitializeSRWLock','AcquireSRWLockShared','AcquireSRWLockExclusive',
+     'TryAcquireSRWLockShared','TryAcquireSRWLockExclusive','ReleaseSRWLockShared','ReleaseSRWLockExclusive')
+CRT_EXTRA={
+    'api-ms-win-crt-math-l1-1-0.dll':('_finite','_isnan','truncf','trunc','floor','floorf','ceil','ceilf','fabs','fabsf','sqrt','sqrtf'),
+    'api-ms-win-crt-string-l1-1-0.dll':('strncmp','wcsncmp','strcmp','wcscmp','wcslen','wcsncpy',
+                                        'strchr','wcschr','wcsrchr','isspace','iswspace'),
+    'api-ms-win-crt-convert-l1-1-0.dll':('_wtoi','atoi'),
+    'vcruntime140.dll':('strchr','wcschr','wcsrchr','memchr','strcmp','strncmp','wcslen','wcscmp','wcsncmp'),
+}
 
 def import_table(pe):
     pe.parse_data_directories(directories=[1,13])
@@ -64,7 +98,26 @@ def module_import(unit,i,returns):
         unit.indirect.add(i.ip)
         status=8 if once else {'_initterm':4,'_initterm_e':5,'_execute_onexit_table':6,'_cexit':7}[fn]
         return [f'g->imported=1;f->resume={resume}ULL;return {status};']
-    if dll=='kernel32.dll' and fn in CRITICAL:
+    stack_args=fn in ('CreateThread','PeekMessageW','CreateWindowExW','RtlVirtualUnwind') or fn in FORMAT
+    if fn in DIRECT.get(dll,()):
+        call=DIRECT[dll][fn]+'(g)'
+    elif dll=='kernel32.dll' and fn=='RtlCaptureContext':
+        # The saved state is the caller's, immediately after this call returns.
+        if i.mnemonic==M.CALL:call=f'guest_capture(g,{i.next_ip}ULL,g->r[4])'
+        else:call='valid(g,g->r[4],8)&&guest_capture(g,read_le(g,g->r[4],8),g->r[4]+8)'
+    elif dll=='msvcp140.dll' and fn in MUTEX:
+        call=f'guest_mutex(g,{MUTEX[fn]})'
+    elif dll=='api-ms-win-crt-stdio-l1-1-0.dll' and fn in FORMAT:
+        call=f'guest_format(g,{FORMAT[fn]})'
+    elif (dll=='api-ms-win-crt-math-l1-1-0.dll' and fn in HOST_MATH) or (dll=='ole32.dll' and fn in HOST_COM):
+        call=f'g->service && g->service(g,{HOST_SERVICES.index(fn)+1})'
+    elif dll=='kernel32.dll' and fn in SRW:
+        call=f'guest_srw(g,{SRW.index(fn)})'
+    elif dll=='kernel32.dll' and fn=='SetCriticalSectionSpinCount':
+        call='guest_spin(g)'
+    elif fn in CRT_EXTRA.get(dll,()):
+        call=f'crt_{fn}(g)'
+    elif dll=='kernel32.dll' and fn in CRITICAL:
         call=f'guest_critical(g,{CRITICAL.index(fn)})'
     elif dll=='vcruntime140.dll' and fn=='__vcrt_InitializeCriticalSectionEx':
         call='guest_critical(g,1)'
@@ -96,7 +149,7 @@ def module_import(unit,i,returns):
     lines=['g->imported=1;']
     if i.mnemonic==M.CALL:
         lines+=['if(!valid(g,r[4]-8,8))return 0;',f'write_le(g,r[4]-8,{i.next_ip}ULL,8);']
-    if i.mnemonic==M.JMP and fn in ('CreateThread','PeekMessageW','CreateWindowExW'):
+    if i.mnemonic==M.JMP and stack_args:
         lines+=['if(!valid(g,r[4],8))return 0;r[4]+=8;',f'int ok=({call});r[4]-=8;return ok;']
     else:
         lines+=[f'if(!({call}))return 0;', 'return 1;' if i.mnemonic==M.JMP else f'goto L{i.next_ip};']
@@ -199,9 +252,31 @@ def move_lane(i):
     require(0<=src<16)
     return [f'g->v[{dst}][0][{lane}]=g->v[{src}][0][{lane}];' for lane in range(width//4)]
 
+COPY={Code.MOVSB_M8_M8:1,Code.MOVSW_M16_M16:2,Code.MOVSD_M32_M32:4,Code.MOVSQ_M64_M64:8}
+FILL={Code.STOSB_M8_AL:1,Code.STOSW_M16_AX:2,Code.STOSD_M32_EAX:4,Code.STOSQ_M64_RAX:8}
+PREFETCH={M.PREFETCHT0,M.PREFETCHT1,M.PREFETCHT2,M.PREFETCHNTA,M.PREFETCHW}
+
+def string_move(i):
+    # Win64 calls start with DF clear. STD remains unsupported, so forward
+    # copies can preserve x86 overlap semantics by moving one element at a time.
+    require(i.op0_kind==K.MEMORY_ESRDI and not i.has_repne_prefix)
+    repeat=i.has_rep_prefix
+    n=COPY.get(i.code) or FILL[i.code]
+    lines=['U count=r[1];if(count>g->budget)return 0;g->budget-=count;while(count--){'] if repeat else []
+    if i.code in COPY:
+        lines.extend([f'const B *src=readable(g,r[6],{n});if(!src)return 0;U v=0;',
+                      f'__builtin_memcpy(&v,src,{n});if(!store_guest(g,r[7],v,{n}))return 0;r[6]+={n};'])
+    else:lines.append(f'if(!store_guest(g,r[7],r[0],{n}))return 0;')
+    lines.append(f'r[7]+={n};')
+    if repeat:lines.append('r[1]--;}')
+    return lines
+
 def scalar(i):
     m=i.mnemonic
-    if m==M.MFENCE:return ['__atomic_thread_fence(__ATOMIC_SEQ_CST);']
+    if m in (M.MFENCE,M.SFENCE,M.LFENCE):return ['__atomic_thread_fence(__ATOMIC_SEQ_CST);']
+    if m in PREFETCH:
+        return [f'const B *p=readable(g,{address(i)},1);if(p)__builtin_prefetch(p,{int(m==M.PREFETCHW)},{0 if m==M.PREFETCHNTA else 3});']
+    if i.code in COPY or i.code in FILL:return string_move(i)
     if i.code in LANES:return lanes(i)
     if m in SHIFT:return shift(i)
     if i.code in SCALAR_VECTOR:return move_lane(i)
@@ -336,7 +411,7 @@ def compile_body(raw,name,base=0x1000,imports=None,*,regions=None,targets=None,r
         # A later instruction may not consume undefined overflow, including
         # after a branch merge. Preserve this guard through calls and returns.
         if i.rflags_read & RflagsBits.OF:lines.insert(0,'if(no_of)return 0;')
-        dynamic_shift=m in SHIFT and i.op1_kind==K.REGISTER
+        dynamic_shift=m in SHIFT
         if not dynamic_shift and i.rflags_modified & RflagsBits.OF:
             lines.insert(0,'no_of=1;' if i.rflags_undefined & RflagsBits.OF else 'no_of=0;')
         zs=RflagsBits.ZF|RflagsBits.SF|RflagsBits.CF

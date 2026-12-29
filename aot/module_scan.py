@@ -8,6 +8,8 @@ from graph import check_tag,CODES
 from constructors import constructors
 from module_aot import Unit,compile_body,Unsupported,link,HEADER
 
+MAX_STEPS=16384
+
 def scan(path,tag,limit):
     out=check_tag(tag)
     out.mkdir(parents=True,exist_ok=False)
@@ -38,7 +40,7 @@ def scan(path,tag,limit):
     batch={}
     bound={}
     def lower(pc,unit,trace):
-        return compile_body(text,'unit'+str(pc),base+start,entry=pc,max_steps=1024,trace=trace,module=unit)
+        return compile_body(text,'unit'+str(pc),base+start,entry=pc,max_steps=MAX_STEPS,trace=trace,module=unit)
     while pending:
         pc=pending.popleft()
         unit=Unit(roots,iat)

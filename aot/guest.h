@@ -35,6 +35,8 @@ typedef struct Guest {
     W errorMode;
     struct Guest *dependency;
     struct WindowState *window;
+    W terminated,exited;
+    U commandLine;
 } Guest;
 
 /* Conservative virtual x64 CPU. No AVX, XSAVE or host-specific extensions. */

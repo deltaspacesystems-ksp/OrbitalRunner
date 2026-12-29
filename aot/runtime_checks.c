@@ -106,12 +106,117 @@ static int critical_checks(Guest *g){
     r[1]=cs;
     return guest_critical(g,4)&&guest_critical(g,5);
 }
+/* A second context waits on an SRW lock while this one changes and wakes it. */
+static void *srw_waiter(void *arg){
+    Guest *g=arg;
+    U lock=g->base,cv=lock+8,ready=lock+16;
+    g->r[1]=lock;
+    if(!guest_srw(g,2))return 0;
+    write_le(g,ready,1,4);
+    while(read_le(g,ready,4)!=2){
+        g->r[1]=cv;g->r[2]=lock;g->r[8]=5000;g->r[9]=0;
+        if(!win_SleepConditionVariableSRW(g)||!g->r[0])return 0;
+    }
+    write_le(g,ready,3,4);
+    g->r[1]=lock;
+    return guest_srw(g,6)?arg:0;
+}
+static int wait_checks(Guest *g){
+    U *r=g->r,lock=g->base,cv=lock+8;
+    write_le(g,lock,0,8);write_le(g,cv,0,8);write_le(g,lock+16,0,8);
+    r[1]=lock;if(!guest_srw(g,1))return 0;
+    r[1]=cv;r[2]=lock;r[8]=1;r[9]=1;
+    if(!win_SleepConditionVariableSRW(g)||r[0]||g->error!=1460||read_le(g,lock,8)!=1)return 0;
+    r[9]=0;if(win_SleepConditionVariableSRW(g))return 0;
+    r[1]=lock;if(!guest_srw(g,5))return 0;
+    r[1]=cv;if(win_SleepConditionVariableSRW(g))return 0;
+    Guest other=*g;other.tid=77;other.budget=~0ULL;
+    pthread_t t;void *done=0;
+    if(pthread_create(&t,0,srw_waiter,&other))return 0;
+    U budget=g->budget;g->budget=~0ULL;
+    int ok=1;
+    for(int k=0;ok;k++){
+        r[1]=lock;ok=guest_srw(g,2);
+        W state=(W)read_le(g,lock+16,4);
+        if(state==1){write_le(g,lock+16,2,4);r[1]=cv;ok=ok&&win_WakeConditionVariable(g);}
+        r[1]=lock;ok=guest_srw(g,6)&&ok;
+        if(state==1)break;
+        r[1]=1;ok=ok&&win_Sleep(g)&&k<5000;
+    }
+    pthread_join(t,&done);
+    g->budget=budget;
+    if(!ok||!done||read_le(g,lock+16,4)!=3||read_le(g,lock,8))return 0;
+    r[1]=0x8000;
+    if(!win_SetUnhandledExceptionFilter(g)||r[0])return 0;
+    r[1]=0;
+    if(!win_SetUnhandledExceptionFilter(g)||r[0]!=0x8000||!win_SwitchToThread(g))return 0;
+    r[1]=lock;write_le(g,lock,64,4);
+    if(!win_GlobalMemoryStatusEx(g)||!r[0]||read_le(g,lock+4,4)>100||!read_le(g,lock+8,8)||
+       read_le(g,lock+16,8)>read_le(g,lock+8,8))return 0;
+    write_le(g,lock,60,4);
+    if(!win_GlobalMemoryStatusEx(g)||r[0]||g->error!=87)return 0;
+    float v=1;memcpy(&g->v[0][0],&v,4);
+    if(!win_logf(g))return 0;
+    memcpy(&v,&g->v[0][0],4);
+    if(v!=0)return 0;
+    v=-1;memcpy(&g->v[0][0],&v,4);
+    if(win_logf(g))return 0;
+    v=3;memcpy(&g->v[0][0],&v,4);v=2;memcpy(&g->v[1][0],&v,4);
+    if(!win_powf(g))return 0;
+    memcpy(&v,&g->v[0][0],4);
+    memset(g->mem,0,64);
+    return v==9;
+}
+static int system_checks(Guest *g){
+    U *r=g->r,p=g->base+16;
+    r[1]=p;if(!win_GetSystemInfo(g)||read_le(g,p,2)!=9||read_le(g,p+4,4)!=4096||!read_le(g,p+32,4))return 0;
+    r[1]=~0ULL;r[2]=p;r[8]=80;
+    if(!win_K32GetProcessMemoryInfo(g)||r[0]!=1||read_le(g,p,4)!=80||!read_le(g,p+16,8)||
+       read_le(g,p+8,8)<read_le(g,p+16,8)||read_le(g,p+72,8)!=read_le(g,p+56,8))return 0;
+    r[8]=71;if(!win_K32GetProcessMemoryInfo(g)||r[0]||g->error!=122)return 0;
+    r[1]=5;r[8]=72;if(win_K32GetProcessMemoryInfo(g))return 0;
+    r[1]=p;if(!win_UnhandledExceptionFilter(g)||r[0]!=1)return 0;
+    g->rt->filter=1;if(win_UnhandledExceptionFilter(g))return 0;
+    g->rt->filter=0;
+    memset(g->mem,0,256);
+    r[1]=100;if(!win_CoTaskMemAlloc(g)||!r[0])return 0;
+    r[1]=r[0];if(!win_CoTaskMemFree(g)||win_CoTaskMemFree(g))return 0;
+    r[1]=0;if(!win_CoTaskMemFree(g))return 0;
+    /* Synthetic PE32+ with three entries, the last one an indirect entry. */
+    B image[1024]={0};
+    W table[]={0x200,0x240,0x300,0x240,0x250,0x310,0x280,0x290,0x3c1};
+    image[60]=64;image[64]='P';image[65]='E';image[88]=0x0b;image[89]=2;
+    W where[2]={0x1c0,36};
+    memcpy(image+64+160,where,8);memcpy(image+0x1c0,table,36);
+    Guest q=*g;
+    q.data=0;q.dataSize=0;q.image=image;q.imageBase=0x7000000;q.imageSize=sizeof image;
+    const U want[][3]={{0x7000200,0x7000000,0x70001c0},{0x700023f,0x7000000,0x70001c0},{0x7000240,0x7000000,0x70001cc},
+        {0x7000250,0x7000000,0},{0x70001ff,0x7000000,0},{0x7000285,0x7000000,0x70003c0},{0x6ffffff,0,0},{0x7000400,0,0}};
+    for(W i=0;i<8;i++){
+        q.r[1]=want[i][0];q.r[2]=p;q.r[8]=0;write_le(&q,p,77,8);
+        if(!win_RtlLookupFunctionEntry(&q)||read_le(&q,p,8)!=want[i][1]||q.r[0]!=want[i][2])return 0;
+    }
+    image[64]=0;q.r[1]=0x7000200;q.r[2]=p;if(win_RtlLookupFunctionEntry(&q))return 0;
+    q=*g;q.r[1]=5;q.r[2]=9;if(win_TerminateProcess(&q)||q.exited)return 0;
+    q.r[1]=~0ULL;if(win_TerminateProcess(&q)||!q.exited||q.terminated!=9)return 0;
+    /* en-US answers, including the size query and a short buffer. */
+    r[1]=p;r[2]=85;if(!win_GetUserDefaultLocaleName(g)||r[0]!=6||!guest_equals(g,p,"en-us",1))return 0;
+    r[2]=5;g->error=0;if(!win_GetUserDefaultLocaleName(g)||r[0]||g->error!=122)return 0;
+    r[1]=0;r[2]=0x5a;r[8]=p;r[9]=0;if(!win_GetLocaleInfoEx(g)||r[0]!=3)return 0;
+    r[9]=9;if(!win_GetLocaleInfoEx(g)||r[0]!=3||!guest_equals(g,p,"us",1))return 0;
+    r[2]=0xe;if(win_GetLocaleInfoEx(g))return 0;
+    write_le(g,p+100,0,4);r[1]=8;r[2]=p+104;r[8]=0;r[9]=p+100;
+    if(!win_GetUserPreferredUILanguages(g)||!r[0]||read_le(g,p+100,4)!=7||read_le(g,p+104,4)!=1)return 0;
+    r[8]=p;if(!win_GetUserPreferredUILanguages(g)||!r[0]||read_le(g,p+10,4))return 0;
+    memset(g->mem,0,256);
+    return win_GetACP(g)&&r[0]==1252;
+}
 static int exercise(int threads){
     Guest g;
     Runtime rt;
     B m[ARENA]={0};
     if(!runtime_init(&rt,&g,m,0x8000,worker_aot))return 0;
-    int ok=threads?thread_checks(&g):(module_services(&g)&&critical_checks(&g)&&heap_checks(&g));
+    int ok=threads?thread_checks(&g):(module_services(&g)&&critical_checks(&g)&&wait_checks(&g)&&system_checks(&g)&&heap_checks(&g));
     runtime_end(&rt);
     return ok;
 }

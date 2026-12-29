@@ -1,7 +1,7 @@
 """Compare translated EXE blocks with x86 in isolated host emulators."""
 import json, struct, random, sys
 from pathlib import Path
-from iced_x86 import Decoder, RflagsBits, EncodingKind, Register as R, Mnemonic as M
+from iced_x86 import Decoder, RflagsBits, EncodingKind, Register as R, Mnemonic as M, RegisterExt, MemorySizeExt
 from lanes import PERMUTE, PSHUF, SHUF
 import lief, unicorn as u
 from unicorn import x86_const as X, arm64_const as A
@@ -101,11 +101,13 @@ def visit(cpu,addr,n,_):
         if op.code in PERMUTE or op.code in (SHUF,PSHUF):
             shuffled.add(op.op0_register-R.XMM0)
         tracked=RflagsBits.ZF|RflagsBits.SF|RflagsBits.CF
-        if op.mnemonic in (M.ROL,M.ROR,M.SHL,M.SAL,M.SAR,M.SHR) and op.op1_register==R.CL:
-            count=cpu.reg_read(X.UC_X86_REG_CL)&(63 if op.op0_register>=R.RAX else 31)
+        if op.mnemonic in (M.ROL,M.ROR,M.SHL,M.SAL,M.SAR,M.SHR):
+            bits=8*(RegisterExt.size(op.op0_register) if op.op0_register else MemorySizeExt.size(op.memory_size))
+            count=(cpu.reg_read(X.UC_X86_REG_CL) if op.op1_register==R.CL else op.immediate(1))&(63 if bits==64 else 31)
             if count:
                 undefined_of=count!=1
                 undefined_zs &= ~op.rflags_modified
+                if count>=bits and op.mnemonic in (M.SHL,M.SAL,M.SHR):undefined_zs |= RflagsBits.CF
         else:
             if op.rflags_modified & RflagsBits.OF:
                 undefined_of=bool(op.rflags_undefined & RflagsBits.OF)

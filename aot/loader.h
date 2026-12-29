@@ -39,6 +39,16 @@ static int prepare_image(Guest *g,AotImage *m,const char *path){
     for(U i=0;i<=len;i++)g->mem[0x5100+i]=(B)path[i];
     write_le(g,g->crt->argv,g->modulePath,8);
     write_le(g,g->crt->argv+8,0,8);
+    /* Quoted UTF-16 command line. A non-ASCII path leaves it unavailable. */
+    U line=base+0x5500;
+    int ascii=1;
+    write_le(g,line,'"',2);
+    for(U i=0;i<len;i++){
+        if((B)path[i]>127)ascii=0;
+        write_le(g,line+2+2*i,(B)path[i],2);
+    }
+    write_le(g,line+2+2*len,'"',2);write_le(g,line+4+2*len,0,2);
+    g->commandLine=ascii?line:0;
     return 1;
 }
 static int image_event(Guest *g,AotImage *m,W attach,int (*dispatch)(Guest *,U)){

@@ -4,6 +4,14 @@
 #include <time.h>
 #include <errno.h>
 #include <unistd.h>
+#include <stdio.h>
+#include <math.h>
+#include <sched.h>
+#include <sys/resource.h>
+#ifdef __APPLE__
+#include <mach/mach.h>
+#include <sys/sysctl.h>
+#endif
 static int host_service(Guest *,W);
 enum { SLOTS=4, STACK=4096, HEAP=32768, ARENA=HEAP+(SLOTS+1)*STACK };
 typedef struct { U p,n; W page; } Span;
@@ -22,6 +30,7 @@ typedef struct Runtime {
     W tls_used[16], gen[16], stopping;
     U entry;
     Entry run;
+    U filter;
 } Runtime;
 
 static int runtime_init(Runtime *rt,Guest *g,B *mem,U entry,Entry fn){
@@ -230,4 +239,187 @@ static int win_SleepConditionVariableCS(Guest *g){
     g->r[1]=p;g->r[0]=current!=initial;
     if(!g->r[0])g->error=1460;
     return ok&&reacquired;
+}
+static struct timespec deadline_after(W ms){
+    struct timespec t;
+    clock_gettime(CLOCK_REALTIME,&t);
+    t.tv_nsec+=(long)(ms%1000)*1000000;
+    t.tv_sec+=ms/1000+t.tv_nsec/1000000000;
+    t.tv_nsec%=1000000000;
+    return t;
+}
+/* Waking every waiter is allowed: callers must tolerate spurious wakeups. */
+static int win_WakeConditionVariable(Guest *g){return win_WakeAllConditionVariable(g);}
+static int win_SleepConditionVariableSRW(Guest *g){
+    U p=g->r[1],srw=g->r[2],result=g->r[0];
+    W ms=(W)g->r[8],flags=(W)g->r[9],shared=flags&1;
+    Runtime *rt=g->rt;
+    B *seq=writable(g,p,8);
+    if(!rt||!seq||(p&7)||(flags&~1u))return 0;
+    struct timespec until=deadline_after(ms);
+    pthread_mutex_lock(&rt->lock);
+    U initial,current;__builtin_memcpy(&initial,seq,8);current=initial;
+    g->r[1]=srw;
+    int ok=guest_srw(g,shared?5:6),released=ok;
+    while(ok&&ms&&!rt->stopping&&current==initial){
+        int rc=ms==0xffffffffu?pthread_cond_wait(&rt->cv,&rt->lock):
+            pthread_cond_timedwait(&rt->cv,&rt->lock,&until);
+        __builtin_memcpy(&current,seq,8);
+        if(rc==ETIMEDOUT)break;
+        if(rc)ok=0;
+    }
+    pthread_mutex_unlock(&rt->lock);
+    if(released&&!guest_srw(g,shared?1:2))ok=0;
+    g->r[1]=p;g->r[0]=result;
+    if(!ok)return 0;
+    g->r[0]=current!=initial;
+    if(!g->r[0])g->error=1460;
+    return 1;
+}
+/* sched_yield does not say whether another thread ran, so report FALSE. */
+static int win_SwitchToThread(Guest *g){sched_yield();g->r[0]=0;return 1;}
+static int win_Sleep(Guest *g){
+    W ms=(W)g->r[1];
+    Runtime *rt=g->rt;
+    if(!rt||ms==0xffffffffu)return 0;
+    if(!ms){sched_yield();return 1;}
+    struct timespec until=deadline_after(ms);
+    pthread_mutex_lock(&rt->lock);
+    int rc=0;
+    while(!rt->stopping&&!rc)rc=pthread_cond_timedwait(&rt->cv,&rt->lock,&until);
+    pthread_mutex_unlock(&rt->lock);
+    return !rc||rc==ETIMEDOUT;
+}
+/* Guest faults stop the module. The filter is recorded, never called. */
+static int win_SetUnhandledExceptionFilter(Guest *g){
+    Runtime *rt=g->rt;
+    if(!rt)return 0;
+    pthread_mutex_lock(&rt->lock);
+    U old=rt->filter;rt->filter=g->r[1];
+    pthread_mutex_unlock(&rt->lock);
+    g->r[0]=old;return 1;
+}
+static int host_memory(U *total,U *available){
+    U page=(U)sysconf(_SC_PAGESIZE);
+#ifdef __APPLE__
+    size_t n=sizeof *total;
+    vm_statistics64_data_t vm;
+    mach_msg_type_number_t count=HOST_VM_INFO64_COUNT;
+    mach_port_t host=mach_host_self();
+    if(sysctlbyname("hw.memsize",total,&n,0,0)||
+       host_statistics64(host,HOST_VM_INFO64,(host_info64_t)&vm,&count)!=KERN_SUCCESS)return 0;
+    mach_port_deallocate(mach_task_self(),host);
+    *available=((U)vm.free_count+vm.inactive_count)*page;
+#else
+    *total=(U)sysconf(_SC_PHYS_PAGES)*page;
+    *available=(U)sysconf(_SC_AVPHYS_PAGES)*page;
+#endif
+    if(*available>*total)*available=*total;
+    return *total!=0;
+}
+/* iOS has no page file. Virtual totals describe the guest address space. */
+static int win_GlobalMemoryStatusEx(Guest *g){
+    U p=g->r[1],total,available,used=0;
+    Runtime *rt=g->rt;
+    if(!rt||!writable(g,p,64))return 0;
+    if(read_le(g,p,4)!=64){g->error=87;g->r[0]=0;return 1;}
+    if(!host_memory(&total,&available))return 0;
+    pthread_mutex_lock(&rt->lock);
+    for(W i=0;i<64;i++)used+=rt->spans[i].n;
+    pthread_mutex_unlock(&rt->lock);
+    store_guest(g,p+4,(total-available)*100/total,4);
+    store_guest(g,p+8,total,8);store_guest(g,p+16,available,8);
+    store_guest(g,p+24,total,8);store_guest(g,p+32,available,8);
+    store_guest(g,p+40,g->size,8);store_guest(g,p+48,g->size>used?g->size-used:0,8);
+    store_guest(g,p+56,0,8);
+    g->r[0]=1;return 1;
+}
+/* Host libm results can differ from UCRT in the last bits. Domain errors and
+   overflow need errno, so they stop the module. */
+static int host_math(Guest *g,float (*one)(float),float (*two)(float,float)){
+    float x,y=0,v;
+    memcpy(&x,&g->v[0][0],4);
+    if(two)memcpy(&y,&g->v[1][0],4);
+    if(!__builtin_isfinite(x)||!__builtin_isfinite(y))return 0;
+    v=two?two(x,y):one(x);
+    if(!__builtin_isfinite(v))return 0;
+    memcpy(&g->v[0][0],&v,4);return 1;
+}
+#define HOST_UNARY(fn) static int win_##fn(Guest *g){return host_math(g,fn,0);}
+HOST_UNARY(logf)
+HOST_UNARY(expf)
+HOST_UNARY(sinf)
+HOST_UNARY(cosf)
+HOST_UNARY(tanf)
+HOST_UNARY(acosf)
+HOST_UNARY(atanf)
+#undef HOST_UNARY
+static int win_powf(Guest *g){return host_math(g,0,powf);}
+/* Without a debugger or a registered filter Windows asks the caller to run its
+   handler. A registered filter would need a guest callback, so it stops. */
+static int win_UnhandledExceptionFilter(Guest *g){
+    Runtime *rt=g->rt;
+    if(!rt||!readable(g,g->r[1],16))return 0;
+    pthread_mutex_lock(&rt->lock);
+    U filter=rt->filter;
+    pthread_mutex_unlock(&rt->lock);
+    if(filter)return 0;
+    g->r[0]=1;return 1;
+}
+/* Processor identity agrees with guest_cpuid: AMD64, family 6, model 0. */
+static int win_GetSystemInfo(Guest *g){
+    U p=g->r[1];
+    long n=sysconf(_SC_NPROCESSORS_ONLN);
+    if(n<1||!writable(g,p,48))return 0;
+    if(n>64)n=64;
+    store_guest(g,p,9,4);store_guest(g,p+4,4096,4);
+    store_guest(g,p+8,0x10000,8);store_guest(g,p+16,0x7ffffffeffffULL,8);
+    store_guest(g,p+24,n==64?~0ULL:(1ULL<<n)-1,8);
+    store_guest(g,p+32,(U)n,4);store_guest(g,p+36,8664,4);
+    store_guest(g,p+40,65536,4);store_guest(g,p+44,6,2);store_guest(g,p+46,0,2);
+    return 1;
+}
+static int host_usage(U *resident,U *peak,U *committed){
+    struct rusage use;
+    if(getrusage(RUSAGE_SELF,&use))return 0;
+#ifdef __APPLE__
+    task_vm_info_data_t vm;
+    mach_msg_type_number_t count=TASK_VM_INFO_COUNT;
+    if(task_info(mach_task_self(),TASK_VM_INFO,(task_info_t)&vm,&count)!=KERN_SUCCESS)return 0;
+    *resident=vm.resident_size;*committed=vm.phys_footprint;*peak=(U)use.ru_maxrss;
+#else
+    unsigned long total,rss,shared;
+    FILE *f=fopen("/proc/self/statm","r");
+    if(!f)return 0;
+    int ok=fscanf(f,"%lu %lu %lu",&total,&rss,&shared)==3;
+    fclose(f);
+    if(!ok)return 0;
+    U page=(U)sysconf(_SC_PAGESIZE);
+    *resident=rss*page;*committed=(rss-shared)*page;*peak=(U)use.ru_maxrss*1024;
+#endif
+    if(*peak<*resident)*peak=*resident;
+    return 1;
+}
+/* Real figures for the host process. Kernel pool quotas do not exist here. */
+static int win_K32GetProcessMemoryInfo(Guest *g){
+    U p=g->r[2],resident,peak,committed;
+    W n=(W)g->r[8];
+    struct rusage use;
+    if(g->r[1]!=~0ULL)return 0;
+    if(n<72){g->error=122;g->r[0]=0;return 1;}
+    if((n!=72&&n!=80)||!writable(g,p,n)||!host_usage(&resident,&peak,&committed)||getrusage(RUSAGE_SELF,&use))return 0;
+    for(W i=0;i<n;i+=8)store_guest(g,p+i,0,8);
+    store_guest(g,p,n,4);store_guest(g,p+4,(U)(use.ru_minflt+use.ru_majflt),4);
+    store_guest(g,p+8,peak,8);store_guest(g,p+16,resident,8);
+    store_guest(g,p+56,committed,8);store_guest(g,p+64,committed>peak?committed:peak,8);
+    if(n==80)store_guest(g,p+72,committed,8);
+    g->r[0]=1;return 1;
+}
+static int win_CoTaskMemAlloc(Guest *g){return g->rt&&alloc_span(g,g->r[1],0,0);}
+static int win_CoTaskMemFree(Guest *g){
+    if(!g->r[1])return 1;
+    if(!g->rt)return 0;
+    U result=g->r[0];
+    int ok=release_span(g,g->r[1],0)&&g->r[0];
+    g->r[0]=result;return ok;
 }

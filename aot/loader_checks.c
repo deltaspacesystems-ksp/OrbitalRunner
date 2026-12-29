@@ -32,6 +32,13 @@ static int loader_checks(B *arena){
     g.r[10]=3;
     if(!run_module(&g,0x200220)||g.r[10]!=7||g.r[0])return 0;
     if(!image_event(&g,&m,0,run_module)||m.attached||globals[0])return 0;
+    const char *line="\"C:\\app\\loader.dll\"";
+    if(!win_GetCommandLineW(&g))return 0;
+    for(U i=0;;i++){
+        if(read_le(&g,g.r[0]+2*i,2)!=(B)line[i])return 0;
+        if(!line[i])break;
+    }
+    g.commandLine=0;if(win_GetCommandLineW(&g))return 0;
     m.tlsIndex=0x20083e;
     return !prepare_image(&g,&m,"bad.dll");
 }
