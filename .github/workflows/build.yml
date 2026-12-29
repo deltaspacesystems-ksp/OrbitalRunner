@@ -15,7 +15,7 @@ jobs:
           python3 -m pip install -r aot/requirements.txt
           python3 aot/test.py
           python3 aot/fixtures.py > fixture.c
-          clang -O1 -ffp-contract=off -pthread -fsanitize=address,undefined -fno-sanitize-recover=all -include App/AOT.h fixture.c aot/check.c -o check
+          clang -O1 -ffp-contract=off -pthread -fsanitize=address,undefined -fno-sanitize-recover=all -include App/AOT.h fixture.c aot/check.c -lm -o check
           timeout 45 ./check
       - uses: actions/upload-artifact@v6
         with:
